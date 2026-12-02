@@ -1,0 +1,1033 @@
+import * as store from './store.js';
+import { CATEGORIES, catOf, PAYMENT_METHODS, CURRENCIES, dayColor } from './constants.js';
+import {
+  esc, dateRange, daysBetween, addDays, todayISO, nowHHMM, fmtDay, fmtRange, fmtTime, fmtMoney, sum, slug, debounce,
+} from './util.js';
+import {
+  searchPlaces, hasCoords, inKorea, googleMapsUrl, naverMapUrl, directionsUrl, distanceKm, fmtDistance, legIcon, boundsOf,
+} from './geo.js';
+import { mountMap, unmountMap, focusMarker } from './map.js';
+
+const $ = (s, root = document) => root.querySelector(s);
+const topbar = $('#topbar');
+const view = $('#view');
+const tabbar = $('#tabbar');
+const sheet = $('#sheet');
+const toastEl = $('#toast');
+
+// ---------------------------------------------------------------- icons
+
+const svg = (d, size = 22) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  calendar: svg('<rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/>'),
+  map: svg('<path d="M9 4 3 6.5V20l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4z"/><path d="M9 4v13.5M15 6.5V20"/>'),
+  mapSm: svg('<path d="M9 4 3 6.5V20l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4z"/><path d="M9 4v13.5M15 6.5V20"/>', 16),
+  wallet: svg('<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H19v2.5"/><rect x="3" y="7.5" width="18" height="12.5" rx="2.5"/><path d="M16.5 13.75h.01"/>'),
+  kit: svg('<path d="M10 6h10M10 12h10M10 18h10"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5 2.5-2.5M3.5 18l1.5 1.5 2.5-2.5"/>'),
+  back: svg('<path d="M15 18l-6-6 6-6"/>'),
+  edit: svg('<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/>', 20),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  close: svg('<path d="M6 6l12 12M18 6 6 18"/>', 20),
+  share: svg('<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>', 18),
+  download: svg('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>', 18),
+  trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', 18),
+};
+const GOOGLE_MARK = '<span class="gm-mark" aria-hidden="true"></span>';
+const NAVER_MARK = '<span class="nv-mark" aria-hidden="true">N</span>';
+
+// ---------------------------------------------------------------- routing
+
+let route = { parts: [], q: new URLSearchParams() };
+
+function parseRoute() {
+  const raw = location.hash.replace(/^#/, '') || '/';
+  const [path, qs] = raw.split('?');
+  return { parts: path.split('/').filter(Boolean), q: new URLSearchParams(qs || '') };
+}
+
+const currentTrip = () => (route.parts[0] === 'trip' ? store.getTrip(route.parts[1]) : null);
+const currentTab = () => (route.parts[0] === 'trip' ? route.parts[2] || 'itinerary' : 'home');
+
+function render(keepScroll = false) {
+  const y = window.scrollY;
+  unmountMap();
+  route = parseRoute();
+  if (route.parts[0] === 'trip') {
+    const trip = currentTrip();
+    if (!trip) {
+      location.replace('#/');
+      return;
+    }
+    const tab = currentTab();
+    renderTripChrome(trip, tab);
+    const views = { itinerary: renderItinerary, map: renderMapView, budget: renderBudget, more: renderKit };
+    (views[tab] || renderItinerary)(trip, route.q);
+    document.title = `${trip.name} · Travel Helper`;
+  } else {
+    renderHome();
+    document.title = 'Travel Helper';
+  }
+  window.scrollTo(0, keepScroll ? y : 0);
+}
+
+function go(hash) {
+  if (location.hash === hash) render();
+  else location.hash = hash;
+}
+
+// ---------------------------------------------------------------- trip helpers
+
+function tripDays(trip) {
+  const set = new Set(dateRange(trip.startDate, trip.endDate));
+  for (const e of trip.events) set.add(e.date);
+  return [...set].sort();
+}
+
+const inRange = (trip, d) => d >= trip.startDate && d <= trip.endDate;
+const dayIndex = (trip, d) => daysBetween(trip.startDate, d);
+const dayLabel = (trip, d) => (inRange(trip, d) ? `Day ${dayIndex(trip, d) + 1}` : d < trip.startDate ? 'Before' : 'After');
+
+function sortEvents(list) {
+  return [...list].sort(
+    (a, b) =>
+      (a.startTime ? 0 : 1) - (b.startTime ? 0 : 1) ||
+      a.startTime.localeCompare(b.startTime) ||
+      a.title.localeCompare(b.title),
+  );
+}
+
+function tripStatus(t) {
+  const today = todayISO();
+  if (today < t.startDate) {
+    const n = daysBetween(today, t.startDate);
+    return { kind: 'upcoming', text: n === 1 ? 'Starts tomorrow' : `Starts in ${n} days` };
+  }
+  if (today > t.endDate) return { kind: 'past', text: 'Completed' };
+  const k = daysBetween(t.startDate, today) + 1;
+  const n = daysBetween(t.startDate, t.endDate) + 1;
+  return { kind: 'now', text: `Day ${k} of ${n}` };
+}
+
+const tripLength = (t) => daysBetween(t.startDate, t.endDate) + 1;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function mapLinks(loc) {
+  if (!loc) return '';
+  const google = `<a class="maplink google" href="${esc(googleMapsUrl(loc))}" target="_blank" rel="noopener">${GOOGLE_MARK}Google Maps</a>`;
+  const naver = inKorea(loc)
+    ? `<a class="maplink naver" href="${esc(naverMapUrl(loc))}" target="_blank" rel="noopener">${NAVER_MARK}Naver Map</a>`
+    : '';
+  return `<div class="maplinks">${google}${naver}</div>`;
+}
+
+// ---------------------------------------------------------------- home
+
+function renderHome() {
+  document.body.classList.remove('in-trip');
+  topbar.innerHTML = `<div class="bar"><div class="brand"><span class="brand-mark" aria-hidden="true">✈</span>Travel Helper</div></div>`;
+  tabbar.hidden = true;
+  tabbar.innerHTML = '';
+
+  const today = todayISO();
+  const trips = store.getTrips();
+  const active = trips.filter((t) => t.endDate >= today).sort((a, b) => a.startDate.localeCompare(b.startDate));
+  const past = trips.filter((t) => t.endDate < today).sort((a, b) => b.startDate.localeCompare(a.startDate));
+
+  const card = (t) => {
+    const st = tripStatus(t);
+    return `<a class="trip-card" href="#/trip/${t.id}">
+      <span class="pill ${st.kind}">${esc(st.text)}</span>
+      <h2>${esc(t.name)}</h2>
+      <p class="muted">${esc(t.destination)}${t.destination ? ' · ' : ''}${fmtRange(t.startDate, t.endDate)}</p>
+      <p class="trip-meta">${plural(tripLength(t), 'day')} · ${plural(t.events.length, 'stop')}${t.budget ? ` · ${fmtMoney(t.budget, t.currency)}` : ''}</p>
+    </a>`;
+  };
+
+  view.innerHTML = `<section class="home">
+    ${trips.length ? '' : `<div class="hero">
+      <div class="hero-art" aria-hidden="true">🧳</div>
+      <h1>Plan it, map it, track it.</h1>
+      <p class="muted">Build a day-by-day itinerary, see every stop on a map, open places in Google Maps or Naver Map, and keep an eye on your budget. Everything is saved on this device.</p>
+    </div>`}
+    ${active.length ? `<h2 class="section-title">Upcoming &amp; current</h2><div class="trip-list">${active.map(card).join('')}</div>` : ''}
+    ${past.length ? `<h2 class="section-title">Past trips</h2><div class="trip-list">${past.map(card).join('')}</div>` : ''}
+    <div class="home-actions">
+      <button type="button" class="btn primary" data-action="new-trip">${ICON.plus}New trip</button>
+      <button type="button" class="btn" data-action="sample-trip">Try a sample trip (Korea)</button>
+      <label class="btn ghost">Import trip file<input type="file" accept="application/json,.json" data-action="import-trip" hidden></label>
+    </div>
+  </section>`;
+}
+
+// ---------------------------------------------------------------- trip chrome
+
+function renderTripChrome(trip, tab) {
+  document.body.classList.add('in-trip');
+  topbar.innerHTML = `<div class="bar">
+    <a class="icon-btn" href="#/" aria-label="All trips">${ICON.back}</a>
+    <div class="bar-title"><strong>${esc(trip.name)}</strong><span>${esc(trip.destination)}${trip.destination ? ' · ' : ''}${fmtRange(trip.startDate, trip.endDate)}</span></div>
+    <button type="button" class="icon-btn" data-action="edit-trip" aria-label="Edit trip details">${ICON.edit}</button>
+  </div>`;
+  const tabs = [
+    ['itinerary', 'Itinerary', ICON.calendar, ''],
+    ['map', 'Map', ICON.map, '/map'],
+    ['budget', 'Budget', ICON.wallet, '/budget'],
+    ['more', 'Trip kit', ICON.kit, '/more'],
+  ];
+  tabbar.hidden = false;
+  tabbar.innerHTML = tabs
+    .map(([k, label, icon, path]) =>
+      `<a href="#/trip/${trip.id}${path}" class="${k === tab ? 'active' : ''}"${k === tab ? ' aria-current="page"' : ''}>${icon}<span>${label}</span></a>`)
+    .join('');
+}
+
+// ---------------------------------------------------------------- itinerary
+
+function pickDay(trip, days, q) {
+  const asked = q.get('day');
+  if (asked && days.includes(asked)) return asked;
+  const today = todayISO();
+  return days.includes(today) ? today : days[0];
+}
+
+function renderItinerary(trip, q) {
+  const days = tripDays(trip);
+  const day = pickDay(trip, days, q);
+  const today = todayISO();
+  const color = dayColor(dayIndex(trip, day));
+
+  const chips = days
+    .map((d) => {
+      const n = trip.events.filter((e) => e.date === d).length;
+      const on = d === day;
+      return `<a class="day-chip${on ? ' active' : ''}${d === today ? ' today' : ''}" href="#/trip/${trip.id}?day=${d}" style="--c:${dayColor(dayIndex(trip, d))}"${on ? ' aria-current="date"' : ''}>
+        <span class="dc-label">${dayLabel(trip, d)}</span>
+        <span class="dc-date">${fmtDay(d, { weekday: 'short', day: 'numeric' })}</span>
+        <span class="dc-count">${n ? plural(n, 'stop') : 'free'}</span>
+      </a>`;
+    })
+    .join('');
+
+  const events = sortEvents(trip.events.filter((e) => e.date === day));
+  const located = events.filter((e) => hasCoords(e.location));
+  let dist = 0;
+  for (let i = 1; i < located.length; i++) dist += distanceKm(located[i - 1].location, located[i].location);
+  const dayCost = sum(events, (e) => e.cost);
+
+  // Timeline, with a travel leg between consecutive located stops and a "now" line on today.
+  const isToday = day === today;
+  const now = nowHHMM();
+  let nowPlaced = !isToday || !events.some((e) => e.startTime);
+  let prev = null;
+  const items = [];
+  for (const e of events) {
+    if (!nowPlaced && (!e.startTime || e.startTime > now)) {
+      items.push(nowLine(now));
+      nowPlaced = true;
+    }
+    if (prev && hasCoords(e.location)) {
+      const km = distanceKm(prev.location, e.location);
+      if (km >= 0.05) {
+        items.push(`<li class="leg"><span class="leg-text">${legIcon(km)} ≈ ${fmtDistance(km)}</span>
+          <a href="${esc(directionsUrl(prev.location, e.location, km))}" target="_blank" rel="noopener">Directions</a></li>`);
+      }
+    }
+    const end = e.endTime || e.startTime;
+    const past = day < today || (isToday && !!end && end < now);
+    items.push(eventItem(trip, e, past));
+    if (hasCoords(e.location)) prev = e;
+  }
+  if (!nowPlaced) items.push(nowLine(now));
+
+  const stats = [
+    plural(events.length, 'stop'),
+    dist ? `≈ ${fmtDistance(dist)} of travel` : '',
+    dayCost ? `${fmtMoney(dayCost, trip.currency)} planned` : '',
+  ].filter(Boolean).join(' · ');
+
+  view.innerHTML = `
+    <nav class="day-strip" aria-label="Trip days">${chips}</nav>
+    <section class="day" style="--c:${color}">
+      <header class="day-head">
+        <div>
+          <h1>${dayLabel(trip, day)}${isToday ? ' <span class="pill now">Today</span>' : ''}</h1>
+          <p class="day-date">${fmtDay(day, { weekday: 'long', month: 'long', day: 'numeric' })}</p>
+          <p class="muted small">${stats}</p>
+        </div>
+        ${located.length ? `<a class="btn small" href="#/trip/${trip.id}/map?day=${day}">${ICON.mapSm}Map</a>` : ''}
+      </header>
+      ${events.length
+        ? `<ol class="timeline">${items.join('')}</ol>`
+        : `<div class="empty"><p>Nothing planned for this day yet.</p><button type="button" class="btn primary" data-action="new-event" data-date="${day}">${ICON.plus}Add a stop</button></div>`}
+    </section>
+    <button type="button" class="fab" data-action="new-event" data-date="${day}" aria-label="Add a stop">${ICON.plus}</button>`;
+
+  const strip = $('.day-strip');
+  const active = $('.day-chip.active');
+  if (strip && active) strip.scrollLeft = active.offsetLeft - strip.clientWidth / 2 + active.offsetWidth / 2;
+}
+
+const nowLine = (now) => `<li class="now-line" aria-label="Current time"><span>Now · ${fmtTime(now)}</span></li>`;
+
+function eventItem(trip, e, past) {
+  const c = catOf(e.category);
+  const loc = e.location;
+  const showLocal = loc && loc.localName && loc.localName !== loc.name;
+  return `<li class="ev${e.done ? ' done' : ''}${past ? ' past' : ''}" data-cat="${esc(e.category)}">
+    <div class="ev-time">${e.startTime
+      ? `<strong>${fmtTime(e.startTime)}</strong>${e.endTime ? `<span>${fmtTime(e.endTime)}</span>` : ''}`
+      : '<span>Anytime</span>'}</div>
+    <div class="ev-dot" aria-hidden="true">${c.icon}</div>
+    <article class="ev-card" data-action="edit-event" data-id="${e.id}">
+      <div class="ev-head">
+        <button type="button" class="ev-title" data-action="edit-event" data-id="${e.id}">
+          <span class="ev-cat">${c.label}</span>
+          <h3>${esc(e.title)}</h3>
+        </button>
+        <button type="button" class="check${e.done ? ' on' : ''}" data-action="toggle-event" data-id="${e.id}" aria-pressed="${e.done}" aria-label="${e.done ? 'Mark as not done' : 'Mark as done'}">${svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 16)}</button>
+      </div>
+      ${loc ? `<p class="ev-loc">${esc(loc.name || loc.address)}${showLocal ? ` <span lang="ko">${esc(loc.localName)}</span>` : ''}${hasCoords(loc) ? '' : ' <span class="tag">not on map</span>'}</p>` : ''}
+      ${e.notes ? `<p class="ev-notes">${esc(e.notes)}</p>` : ''}
+      ${loc || e.cost ? `<div class="ev-foot">${mapLinks(loc)}${e.cost ? `<span class="ev-cost">${fmtMoney(e.cost, trip.currency)}</span>` : ''}</div>` : ''}
+    </article>
+  </li>`;
+}
+
+// ---------------------------------------------------------------- map
+
+function renderMapView(trip, q) {
+  const days = tripDays(trip);
+  const asked = q.get('day');
+  const day = asked && days.includes(asked) ? asked : null;
+  const shownDays = day ? [day] : days;
+
+  const filters = [`<a class="filter-chip${day ? '' : ' active'}" href="#/trip/${trip.id}/map">All days</a>`]
+    .concat(days.map((d) =>
+      `<a class="filter-chip${d === day ? ' active' : ''}" style="--c:${dayColor(dayIndex(trip, d))}" href="#/trip/${trip.id}/map?day=${d}"><i class="swatch"></i>${dayLabel(trip, d)}</a>`))
+    .join('');
+
+  const points = [];
+  const routes = [];
+  const groups = [];
+  let unlocated = 0;
+  for (const d of shownDays) {
+    const color = dayColor(dayIndex(trip, d));
+    const all = sortEvents(trip.events.filter((e) => e.date === d));
+    const evs = all.filter((e) => hasCoords(e.location));
+    unlocated += all.length - evs.length;
+    if (!evs.length) continue;
+    routes.push({ color, coords: evs.map((e) => [e.location.lat, e.location.lng]) });
+    evs.forEach((e, i) => {
+      const time = e.startTime ? fmtTime(e.startTime) : 'Anytime';
+      points.push({
+        id: e.id,
+        lat: e.location.lat,
+        lng: e.location.lng,
+        label: i + 1,
+        color,
+        title: e.title,
+        popup: `<div class="pop"><strong>${esc(e.title)}</strong>
+          <span class="muted">${dayLabel(trip, d)} · ${fmtDay(d)} · ${time}</span>
+          ${e.location.name && e.location.name !== e.title ? `<span>${esc(e.location.name)}</span>` : ''}
+          ${mapLinks(e.location)}</div>`,
+      });
+    });
+    groups.push(`<div class="stop-group" style="--c:${color}">
+      <h3><i class="swatch"></i>${dayLabel(trip, d)} · ${fmtDay(d)}</h3>
+      <ol>${evs.map((e, i) => `<li><button type="button" data-action="focus-pin" data-id="${e.id}">
+        <span class="num">${i + 1}</span><span class="stop-main"><strong>${esc(e.title)}</strong><small>${e.startTime ? fmtTime(e.startTime) : 'Anytime'}${e.location.name && e.location.name !== e.title ? ` · ${esc(e.location.name)}` : ''}</small></span>
+      </button></li>`).join('')}</ol>
+    </div>`);
+  }
+
+  view.innerHTML = `
+    <nav class="filter-strip" aria-label="Filter by day">${filters}</nav>
+    <div id="map" class="map" role="region" aria-label="Map of itinerary stops"></div>
+    ${!points.length ? `<p class="map-empty">No stops with a map location ${day ? 'on this day' : 'yet'}. Add a location to a stop by searching for a place when you edit it.</p>` : ''}
+    ${unlocated ? `<p class="muted small map-note">${plural(unlocated, 'stop')} ${unlocated === 1 ? 'has' : 'have'} no map location. Edit ${unlocated === 1 ? 'it' : 'them'} and search for the place to pin ${unlocated === 1 ? 'it' : 'them'}.</p>` : ''}
+    <section class="stop-list">${groups.join('')}</section>`;
+
+  mountMap($('#map'), { points, routes });
+}
+
+// ---------------------------------------------------------------- budget
+
+function renderBudget(trip) {
+  const cur = trip.currency;
+  const fmt = (n) => fmtMoney(n, cur);
+  const conv = (n) =>
+    trip.homeCurrency && trip.rate > 0 && trip.homeCurrency !== cur
+      ? `<span class="conv">≈ ${fmtMoney(n * trip.rate, trip.homeCurrency)}</span>`
+      : '';
+
+  const spent = sum(trip.expenses, (x) => x.amount);
+  const planned = sum(trip.events, (e) => e.cost);
+  const cash = sum(trip.expenses.filter((x) => x.method === 'cash'), (x) => x.amount);
+  const budget = trip.budget;
+  const remaining = budget - spent;
+  const over = budget > 0 && spent > budget;
+  const today = todayISO();
+  const daysLeft = today < trip.startDate ? tripLength(trip) : today > trip.endDate ? 0 : daysBetween(today, trip.endDate) + 1;
+  const pct = budget > 0 ? Math.min(100, (spent / budget) * 100) : 0;
+
+  const summary = `<section class="card budget-summary">
+    <div class="bs-row">
+      <div><span class="label">Spent</span><strong class="big">${fmt(spent)}</strong>${conv(spent)}</div>
+      <div class="right"><span class="label">Budget</span><strong>${budget ? fmt(budget) : 'Not set'}</strong>${budget ? conv(budget) : ''}</div>
+    </div>
+    ${budget
+      ? `<div class="meter${over ? ' over' : ''}" role="meter" aria-label="Budget used" aria-valuemin="0" aria-valuemax="${budget}" aria-valuenow="${spent}"><span style="width:${pct}%"></span></div>
+        <div class="bs-row small"><span>${Math.round((spent / budget) * 100)}% used</span>
+        <span class="${over ? 'neg' : 'pos'}">${over ? `${fmt(-remaining)} over budget` : `${fmt(remaining)} left`}</span></div>
+        ${daysLeft && remaining > 0 ? `<p class="tip">You can spend about <strong>${fmt(remaining / daysLeft)}</strong> a day for the ${plural(daysLeft, 'day')} left. ${conv(remaining / daysLeft)}</p>` : ''}`
+      : `<button type="button" class="btn small" data-action="edit-trip">Set a budget</button>`}
+  </section>`;
+
+  const tiles = `<section class="tiles">
+    <div class="tile"><span class="label">Planned in itinerary</span><strong>${fmt(planned)}</strong><small>Estimated costs on stops</small></div>
+    <div class="tile"><span class="label">Paid in cash</span><strong>${fmt(cash)}</strong><small>${spent ? Math.round((cash / spent) * 100) : 0}% of spending</small></div>
+  </section>`;
+
+  // Spending by category.
+  const byCat = Object.entries(CATEGORIES)
+    .map(([k, c]) => ({ ...c, key: k, total: sum(trip.expenses.filter((x) => catOf(x.category) === c), (x) => x.amount) }))
+    .filter((c) => c.total > 0)
+    .sort((a, b) => b.total - a.total);
+  const catSection = byCat.length
+    ? `<section class="card"><h2 class="card-title">By category</h2><ul class="cat-bars">${byCat.map((c) => `<li>
+        <span class="cb-label">${c.icon} ${c.label}</span><span class="cb-amt">${fmt(c.total)}</span>
+        <span class="cb-bar"><span style="width:${(c.total / byCat[0].total) * 100}%"></span></span></li>`).join('')}</ul></section>`
+    : '';
+
+  // Spending by day, with buckets for expenses dated before or after the trip.
+  const range = dateRange(trip.startDate, trip.endDate);
+  const buckets = [];
+  const before = sum(trip.expenses.filter((x) => x.date < trip.startDate), (x) => x.amount);
+  if (before) buckets.push({ label: 'Before', title: 'Before the trip', total: before, color: 'var(--muted)' });
+  for (const d of range) {
+    buckets.push({
+      label: `D${dayIndex(trip, d) + 1}`,
+      title: fmtDay(d),
+      total: sum(trip.expenses.filter((x) => x.date === d), (x) => x.amount),
+      color: dayColor(dayIndex(trip, d)),
+      today: d === today,
+    });
+  }
+  const after = sum(trip.expenses.filter((x) => x.date > trip.endDate), (x) => x.amount);
+  if (after) buckets.push({ label: 'After', title: 'After the trip', total: after, color: 'var(--muted)' });
+  const maxDay = Math.max(...buckets.map((b) => b.total), 0);
+  const daySection = spent
+    ? `<section class="card"><h2 class="card-title">By day</h2>
+        <div class="day-bars" role="list">${buckets.map((b) => `<div class="db${b.today ? ' today' : ''}" role="listitem" title="${esc(b.title)}: ${esc(fmt(b.total))}">
+          <span class="db-val">${b.total ? compact(b.total) : ''}</span>
+          <span class="db-bar" style="height:${maxDay ? Math.max(2, (b.total / maxDay) * 100) : 2}%;--c:${b.color}"></span>
+          <span class="db-label">${b.label}</span></div>`).join('')}</div></section>`
+    : '';
+
+  // Expense list, newest day first.
+  const byDate = new Map();
+  for (const x of [...trip.expenses].sort((a, b) => b.date.localeCompare(a.date))) {
+    if (!byDate.has(x.date)) byDate.set(x.date, []);
+    byDate.get(x.date).push(x);
+  }
+  const list = trip.expenses.length
+    ? [...byDate].map(([d, xs]) => `<div class="exp-group">
+        <h3>${inRange(trip, d) ? `${dayLabel(trip, d)} · ` : ''}${fmtDay(d)}<span>${fmt(sum(xs, (x) => x.amount))}</span></h3>
+        <ul class="exp-list">${xs.map((x) => `<li><button type="button" class="exp-row" data-action="edit-expense" data-id="${x.id}">
+          <span class="exp-icon" aria-hidden="true">${catOf(x.category).icon}</span>
+          <span class="exp-main"><span>${esc(x.description)}</span><small>${catOf(x.category).label} · ${PAYMENT_METHODS[x.method] || 'Other'}</small></span>
+          <span class="exp-amt">${fmt(x.amount)}</span></button></li>`).join('')}</ul></div>`).join('')
+    : `<div class="empty"><p>No expenses logged yet.</p></div>`;
+
+  view.innerHTML = `<div class="stack">
+    ${summary}${tiles}${catSection}${daySection}
+    <section class="card">
+      <div class="card-head"><h2 class="card-title">Expenses</h2><button type="button" class="btn small primary" data-action="new-expense">${ICON.plus}Add</button></div>
+      ${list}
+    </section>
+  </div>
+  <button type="button" class="fab" data-action="new-expense" aria-label="Add an expense">${ICON.plus}</button>`;
+}
+
+function compact(n) {
+  try {
+    return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+  } catch {
+    return String(Math.round(n));
+  }
+}
+
+// ---------------------------------------------------------------- trip kit
+
+function renderKit(trip) {
+  const done = trip.checklist.filter((c) => c.done).length;
+  const total = trip.checklist.length;
+  view.innerHTML = `<div class="stack">
+    <section class="card">
+      <div class="card-head"><h2 class="card-title">Packing &amp; prep</h2><span class="muted small">${total ? `${done}/${total} done` : ''}</span></div>
+      ${total ? `<div class="meter thin"><span style="width:${(done / total) * 100}%"></span></div>` : ''}
+      <ul class="checklist">${trip.checklist.map((c) => `<li class="${c.done ? 'done' : ''}">
+        <label><input type="checkbox" data-action="toggle-check" data-id="${c.id}"${c.done ? ' checked' : ''}><span>${esc(c.text)}</span></label>
+        <button type="button" class="icon-btn small" data-action="delete-check" data-id="${c.id}" aria-label="Remove ${esc(c.text)}">${ICON.close}</button>
+      </li>`).join('')}</ul>
+      <form class="inline-form" data-form="add-check">
+        <input name="text" placeholder="Add an item, e.g. Power adapter" maxlength="120" autocomplete="off" aria-label="New checklist item">
+        <button type="submit" class="btn">Add</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2 class="card-title">Notes</h2><span class="muted small" id="notes-status"></span></div>
+      <textarea id="trip-notes" rows="6" placeholder="Addresses, booking numbers, emergency contacts, phrases…" aria-label="Trip notes">${esc(trip.notes)}</textarea>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">Share &amp; back up</h2>
+      <p class="muted small">Your trips live in this browser only. Export a file to back up a trip or move it to another device.</p>
+      <div class="btn-row">
+        <button type="button" class="btn" data-action="share-text">${ICON.share}Share itinerary</button>
+        <button type="button" class="btn" data-action="export-trip">${ICON.download}Export file</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">Trip</h2>
+      <div class="btn-row">
+        <button type="button" class="btn" data-action="edit-trip">${ICON.edit}Edit details</button>
+        <button type="button" class="btn danger" data-action="delete-trip">${ICON.trash}Delete trip</button>
+      </div>
+    </section>
+  </div>`;
+}
+
+function itineraryText(trip) {
+  const lines = [`${trip.name}${trip.destination ? ` — ${trip.destination}` : ''}`, fmtRange(trip.startDate, trip.endDate), ''];
+  for (const d of tripDays(trip)) {
+    const evs = sortEvents(trip.events.filter((e) => e.date === d));
+    lines.push(`${dayLabel(trip, d)} · ${fmtDay(d, { weekday: 'long', month: 'short', day: 'numeric' })}`);
+    if (!evs.length) lines.push('  Free day');
+    for (const e of evs) {
+      const time = e.startTime ? `${fmtTime(e.startTime)}${e.endTime ? `–${fmtTime(e.endTime)}` : ''}` : 'Anytime';
+      const where = e.location && e.location.name && e.location.name !== e.title ? ` @ ${e.location.name}` : '';
+      lines.push(`  ${time}  ${e.title}${where}`);
+      if (e.location) lines.push(`    ${googleMapsUrl(e.location)}`);
+    }
+    lines.push('');
+  }
+  return lines.join('\n').trim();
+}
+
+// ---------------------------------------------------------------- sheets (dialogs)
+
+function openSheet(html, { onSubmit, onAction, onOpen } = {}) {
+  sheet.innerHTML = `<form class="sheet-form">${html}</form>`;
+  const form = $('form', sheet);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    if (onSubmit && onSubmit(data, form) === false) return;
+    closeSheet();
+  });
+  form.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-close], [data-sheet]');
+    if (!el) return;
+    if (el.hasAttribute('data-close')) closeSheet();
+    else if (onAction) onAction(el.dataset.sheet, el, form);
+  });
+  sheet.showModal();
+  if (onOpen) onOpen(form);
+}
+
+function closeSheet() {
+  if (sheet.open) sheet.close();
+}
+
+sheet.addEventListener('click', (e) => {
+  if (e.target === sheet) closeSheet(); // backdrop tap
+});
+sheet.addEventListener('close', () => {
+  sheet.innerHTML = '';
+});
+
+const sheetHead = (title) =>
+  `<header class="sheet-head"><h2>${title}</h2><button type="button" class="icon-btn" data-close aria-label="Close">${ICON.close}</button></header>`;
+
+function formError(form, msg) {
+  const el = $('.form-error', form);
+  el.textContent = msg;
+  el.hidden = !msg;
+  if (msg) el.scrollIntoView({ block: 'nearest' });
+}
+
+function validCurrency(c) {
+  try {
+    new Intl.NumberFormat('en', { style: 'currency', currency: c });
+    return /^[A-Z]{3}$/.test(c);
+  } catch {
+    return false;
+  }
+}
+
+function catPicker(selected) {
+  return `<div class="seg" role="radiogroup">${Object.entries(CATEGORIES)
+    .map(([k, c]) => `<label class="seg-item"><input type="radio" name="category" value="${k}"${k === selected ? ' checked' : ''}><span>${c.icon} ${c.label}</span></label>`)
+    .join('')}</div>`;
+}
+
+const currencyList = `<datalist id="currencies">${CURRENCIES.map((c) => `<option value="${c}">`).join('')}</datalist>`;
+
+function openTripSheet(trip) {
+  const today = todayISO();
+  const t = trip || { name: '', destination: '', startDate: today, endDate: addDays(today, 2), currency: 'USD', budget: '', homeCurrency: '', rate: '' };
+  openSheet(
+    `${sheetHead(trip ? 'Edit trip' : 'New trip')}
+    <div class="sheet-body">
+      <label class="field"><span>Trip name</span><input name="name" required maxlength="80" value="${esc(t.name)}" placeholder="e.g. Spring in Seoul"></label>
+      <label class="field"><span>Destination</span><input name="destination" maxlength="80" value="${esc(t.destination)}" placeholder="e.g. South Korea"></label>
+      <div class="row2">
+        <label class="field"><span>Start</span><input type="date" name="startDate" required value="${t.startDate}"></label>
+        <label class="field"><span>End</span><input type="date" name="endDate" required value="${t.endDate}"></label>
+      </div>
+      ${trip ? `<label class="check-field"><input type="checkbox" name="shiftStops" checked><span>Move stops with the trip if the start date changes</span></label>` : ''}
+      <div class="row2">
+        <label class="field"><span>Currency</span><input name="currency" list="currencies" required maxlength="3" value="${esc(t.currency)}" autocapitalize="characters" placeholder="KRW"></label>
+        <label class="field"><span>Total budget</span><input type="number" name="budget" min="0" step="any" inputmode="decimal" value="${t.budget || ''}" placeholder="Optional"></label>
+      </div>
+      <details class="more-fields"${t.homeCurrency ? ' open' : ''}>
+        <summary>Show amounts in my home currency</summary>
+        <div class="row2">
+          <label class="field"><span>Home currency</span><input name="homeCurrency" list="currencies" maxlength="3" value="${esc(t.homeCurrency)}" autocapitalize="characters" placeholder="USD"></label>
+          <label class="field"><span id="rate-label">Rate</span><input type="number" name="rate" min="0" step="any" inputmode="decimal" value="${t.rate || ''}" placeholder="e.g. 0.00072"></label>
+        </div>
+      </details>
+      ${currencyList}
+      <p class="form-error" role="alert" hidden></p>
+    </div>
+    <footer class="sheet-foot"><span class="spacer"></span><button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" class="btn primary">${trip ? 'Save' : 'Create trip'}</button></footer>`,
+    {
+      onOpen(form) {
+        const updateRate = () => {
+          const a = form.currency.value.trim().toUpperCase() || '…';
+          const b = form.homeCurrency.value.trim().toUpperCase() || '…';
+          $('#rate-label', form).textContent = `1 ${a} = ? ${b}`;
+        };
+        updateRate();
+        form.currency.addEventListener('input', updateRate);
+        form.homeCurrency.addEventListener('input', updateRate);
+        form.startDate.addEventListener('change', () => {
+          if (form.endDate.value < form.startDate.value) form.endDate.value = form.startDate.value;
+        });
+      },
+      onSubmit(data, form) {
+        const currency = data.currency.trim().toUpperCase();
+        const homeCurrency = (data.homeCurrency || '').trim().toUpperCase();
+        if (data.endDate < data.startDate) return formError(form, 'The end date must be on or after the start date.'), false;
+        if (daysBetween(data.startDate, data.endDate) > 365) return formError(form, 'Trips can be at most a year long.'), false;
+        if (!validCurrency(currency)) return formError(form, `“${currency}” is not a currency code. Use a 3-letter code like KRW or USD.`), false;
+        if (homeCurrency && !validCurrency(homeCurrency)) return formError(form, `“${homeCurrency}” is not a currency code.`), false;
+        const patch = {
+          name: data.name.trim(),
+          destination: data.destination.trim(),
+          startDate: data.startDate,
+          endDate: data.endDate,
+          currency,
+          budget: data.budget,
+          homeCurrency,
+          rate: homeCurrency ? data.rate : 0,
+        };
+        if (trip) {
+          if (data.shiftStops && trip.startDate !== data.startDate) {
+            const delta = daysBetween(trip.startDate, data.startDate);
+            patch.events = trip.events.map((e) => ({ ...e, date: addDays(e.date, delta) }));
+          }
+          store.updateTrip(trip.id, patch);
+          render(true);
+          toast('Trip updated');
+        } else {
+          const nt = store.addTrip(patch);
+          go(`#/trip/${nt.id}`);
+        }
+      },
+    },
+  );
+}
+
+function openEventSheet(trip, ev, defaults = {}) {
+  const days = tripDays(trip);
+  const e = ev || {
+    title: '', date: defaults.date && days.includes(defaults.date) ? defaults.date : days[0],
+    startTime: '', endTime: '', category: 'sight', location: null, cost: 0, notes: '',
+  };
+  let picked = e.location ? { ...e.location } : null;
+  let results = [];
+  let searchCtl = null;
+
+  openSheet(
+    `${sheetHead(ev ? 'Edit stop' : 'Add a stop')}
+    <div class="sheet-body">
+      <label class="field"><span>What</span><input name="title" required maxlength="120" value="${esc(e.title)}" placeholder="e.g. Visit Gyeongbokgung Palace"></label>
+      <label class="field"><span>Day</span><select name="date">${days.map((d) => `<option value="${d}"${d === e.date ? ' selected' : ''}>${dayLabel(trip, d)} · ${fmtDay(d)}</option>`).join('')}</select></label>
+      <div class="row2">
+        <label class="field"><span>Start time</span><input type="time" name="startTime" value="${esc(e.startTime)}"></label>
+        <label class="field"><span>End time</span><input type="time" name="endTime" value="${esc(e.endTime)}"></label>
+      </div>
+      <div class="field"><span>Type</span>${catPicker(e.category)}</div>
+      <div class="field">
+        <span>Location</span>
+        <div id="loc-picked"></div>
+        <div class="loc-search">
+          <input id="loc-q" name="locQuery" type="search" placeholder="Search for a place or address" autocomplete="off" enterkeyhint="search" aria-label="Search for a place">
+          <button type="button" class="btn" data-sheet="loc-search">Search</button>
+        </div>
+        <ul id="loc-results" class="loc-results" aria-live="polite"></ul>
+      </div>
+      <label class="field"><span>Estimated cost (${esc(trip.currency)})</span><input type="number" name="cost" min="0" step="any" inputmode="decimal" value="${e.cost || ''}" placeholder="0"></label>
+      <label class="field"><span>Notes</span><textarea name="notes" rows="3" placeholder="Booking numbers, opening hours, tips…">${esc(e.notes)}</textarea></label>
+      <p class="form-error" role="alert" hidden></p>
+    </div>
+    <footer class="sheet-foot">
+      ${ev ? `<button type="button" class="btn danger ghost" data-sheet="delete">Delete</button><button type="button" class="btn ghost" data-sheet="log-expense">Log as expense</button>` : ''}
+      <span class="spacer"></span>
+      <button type="submit" class="btn primary">Save</button>
+    </footer>`,
+    {
+      onOpen(form) {
+        renderPicked(form);
+        form.locQuery.addEventListener('keydown', (k) => {
+          if (k.key === 'Enter') {
+            k.preventDefault();
+            search(form);
+          }
+        });
+      },
+      onAction(action, el, form) {
+        if (action === 'loc-search') search(form);
+        else if (action === 'loc-pick') {
+          picked = results[Number(el.dataset.i)];
+          if (!form.title.value.trim()) form.title.value = picked.name;
+          clearSearch(form);
+        } else if (action === 'loc-text') {
+          const q = form.locQuery.value.trim();
+          if (q) picked = { name: q };
+          clearSearch(form);
+        } else if (action === 'loc-clear') {
+          picked = null;
+          renderPicked(form);
+        } else if (action === 'delete') {
+          if (confirm(`Delete “${ev.title}”?`)) {
+            store.remove(trip.id, 'events', ev.id);
+            closeSheet();
+            render(true);
+            toast('Stop deleted');
+          }
+        } else if (action === 'log-expense') {
+          const amount = Number(form.cost.value);
+          if (!(amount > 0)) return formError(form, 'Enter an estimated cost first, then log it as an expense.');
+          store.upsert(trip.id, 'expenses', {
+            description: form.title.value.trim() || ev.title,
+            amount,
+            category: form.category.value || ev.category,
+            date: form.date.value,
+            method: 'card',
+          });
+          toast('Added to your expenses');
+        }
+      },
+      onSubmit(data) {
+        let location = picked;
+        const typed = (data.locQuery || '').trim();
+        if (!location && typed) location = { name: typed };
+        store.upsert(trip.id, 'events', {
+          ...(ev ? { id: ev.id } : {}),
+          title: data.title.trim(),
+          date: data.date,
+          startTime: data.startTime,
+          endTime: data.endTime,
+          category: data.category || 'other',
+          location,
+          cost: data.cost,
+          notes: data.notes.trim(),
+        });
+        if (ev && data.date !== ev.date) go(`#/trip/${trip.id}?day=${data.date}`);
+        else if (currentTab() === 'itinerary' && route.q.get('day') !== data.date && !ev) go(`#/trip/${trip.id}?day=${data.date}`);
+        else render(true);
+        toast(ev ? 'Stop updated' : 'Stop added');
+      },
+    },
+  );
+
+  function renderPicked(form) {
+    const box = $('#loc-picked', form);
+    if (!picked) {
+      box.innerHTML = '';
+      return;
+    }
+    const sub = picked.address && picked.address !== picked.name ? picked.address : '';
+    box.innerHTML = `<div class="picked">
+      <div><strong>${esc(picked.name || picked.address)}</strong>${sub ? `<small>${esc(sub)}</small>` : ''}
+      <small class="${hasCoords(picked) ? 'ok' : 'warn'}">${hasCoords(picked) ? `Pinned on the map${inKorea(picked) ? ' · Naver Map link on' : ''}` : 'Not on the map. Search to pin it.'}</small></div>
+      <button type="button" class="icon-btn small" data-sheet="loc-clear" aria-label="Remove location">${ICON.close}</button>
+    </div>`;
+  }
+
+  function clearSearch(form) {
+    form.locQuery.value = '';
+    $('#loc-results', form).innerHTML = '';
+    renderPicked(form);
+  }
+
+  async function search(form) {
+    const q = form.locQuery.value.trim();
+    const ul = $('#loc-results', form);
+    if (!q) return;
+    if (searchCtl) searchCtl.abort();
+    searchCtl = new AbortController();
+    ul.innerHTML = '<li class="muted small">Searching…</li>';
+    const useText = `<li><button type="button" class="loc-text" data-sheet="loc-text">Use “${esc(q)}” without a map pin</button></li>`;
+    try {
+      const near = boundsOf(trip.events.map((x) => x.location).filter(Boolean), 1);
+      results = await searchPlaces(q, { near, signal: searchCtl.signal });
+      ul.innerHTML = results.length
+        ? results.map((r, i) => `<li><button type="button" data-sheet="loc-pick" data-i="${i}"><strong>${esc(r.name)}</strong><small>${esc(r.address)}</small></button></li>`).join('') + useText
+        : `<li class="muted small">No places found. Try a different spelling or add the city.</li>${useText}`;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      ul.innerHTML = `<li class="muted small">Place search isn't available right now (are you offline?).</li>${useText}`;
+    }
+  }
+}
+
+function openExpenseSheet(trip, x) {
+  const today = todayISO();
+  const e = x || {
+    description: '', amount: '', category: 'food',
+    date: inRange(trip, today) ? today : today < trip.startDate ? today : trip.endDate, method: 'card',
+  };
+  openSheet(
+    `${sheetHead(x ? 'Edit expense' : 'Add an expense')}
+    <div class="sheet-body">
+      <div class="row2">
+        <label class="field"><span>Amount (${esc(trip.currency)})</span><input type="number" name="amount" required min="0" step="any" inputmode="decimal" value="${e.amount || ''}" placeholder="0"></label>
+        <label class="field"><span>Date</span><input type="date" name="date" required value="${e.date}"></label>
+      </div>
+      <label class="field"><span>What for</span><input name="description" required maxlength="100" value="${esc(e.description)}" placeholder="e.g. Bibimbap lunch"></label>
+      <div class="field"><span>Category</span>${catPicker(e.category)}</div>
+      <div class="field"><span>Paid with</span><div class="seg">${Object.entries(PAYMENT_METHODS)
+        .map(([k, l]) => `<label class="seg-item"><input type="radio" name="method" value="${k}"${k === e.method ? ' checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
+      <p class="form-error" role="alert" hidden></p>
+    </div>
+    <footer class="sheet-foot">
+      ${x ? '<button type="button" class="btn danger ghost" data-sheet="delete">Delete</button>' : ''}
+      <span class="spacer"></span>
+      <button type="submit" class="btn primary">Save</button>
+    </footer>`,
+    {
+      onAction(action) {
+        if (action === 'delete' && confirm(`Delete “${x.description}”?`)) {
+          store.remove(trip.id, 'expenses', x.id);
+          closeSheet();
+          render(true);
+          toast('Expense deleted');
+        }
+      },
+      onSubmit(data, form) {
+        if (!(Number(data.amount) > 0)) return formError(form, 'Enter an amount greater than zero.'), false;
+        store.upsert(trip.id, 'expenses', {
+          ...(x ? { id: x.id } : {}),
+          description: data.description.trim(),
+          amount: data.amount,
+          category: data.category || 'other',
+          date: data.date,
+          method: data.method || 'card',
+        });
+        render(true);
+        toast(x ? 'Expense updated' : 'Expense added');
+      },
+    },
+  );
+}
+
+function openTextSheet(title, text) {
+  openSheet(`${sheetHead(title)}<div class="sheet-body"><p class="muted small">Copy the text below.</p><textarea class="mono" rows="14" readonly>${esc(text)}</textarea></div>`, {
+    onOpen(form) {
+      const ta = $('textarea', form);
+      ta.focus();
+      ta.select();
+    },
+  });
+}
+
+// ---------------------------------------------------------------- actions
+
+document.addEventListener('click', async (e) => {
+  if (sheet.contains(e.target)) return;
+  const el = e.target.closest('a[href], [data-action]');
+  if (!el || !el.dataset.action) return;
+  const action = el.dataset.action;
+  const trip = currentTrip();
+  const id = el.dataset.id;
+
+  switch (action) {
+    case 'new-trip':
+      openTripSheet(null);
+      break;
+    case 'sample-trip': {
+      const t = store.addSampleTrip();
+      go(`#/trip/${t.id}`);
+      toast('Sample trip added — explore, then edit or delete it');
+      break;
+    }
+    case 'edit-trip':
+      openTripSheet(trip);
+      break;
+    case 'new-event':
+      openEventSheet(trip, null, { date: el.dataset.date });
+      break;
+    case 'edit-event': {
+      const ev = trip.events.find((x) => x.id === id);
+      if (ev) openEventSheet(trip, ev);
+      break;
+    }
+    case 'toggle-event': {
+      const ev = trip.events.find((x) => x.id === id);
+      if (ev) {
+        store.upsert(trip.id, 'events', { id, done: !ev.done });
+        render(true);
+      }
+      break;
+    }
+    case 'focus-pin':
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      focusMarker(id);
+      break;
+    case 'new-expense':
+      openExpenseSheet(trip, null);
+      break;
+    case 'edit-expense': {
+      const x = trip.expenses.find((y) => y.id === id);
+      if (x) openExpenseSheet(trip, x);
+      break;
+    }
+    case 'delete-check':
+      store.remove(trip.id, 'checklist', id);
+      render(true);
+      break;
+    case 'share-text':
+      await shareItinerary(trip);
+      break;
+    case 'export-trip':
+      exportTrip(trip);
+      break;
+    case 'delete-trip':
+      if (confirm(`Delete “${trip.name}” and everything in it? This can't be undone.`)) {
+        store.deleteTrip(trip.id);
+        go('#/');
+        toast('Trip deleted');
+      }
+      break;
+    default:
+  }
+});
+
+document.addEventListener('change', async (e) => {
+  const el = e.target;
+  if (el.matches('[data-action="toggle-check"]')) {
+    const trip = currentTrip();
+    store.upsert(trip.id, 'checklist', { id: el.dataset.id, done: el.checked });
+    render(true);
+  } else if (el.matches('[data-action="import-trip"]') && el.files[0]) {
+    try {
+      const t = store.importTrip(JSON.parse(await el.files[0].text()));
+      go(`#/trip/${t.id}`);
+      toast(`Imported “${t.name}”`);
+    } catch (err) {
+      alert(err instanceof SyntaxError ? 'That file is not valid JSON.' : err.message);
+    }
+    el.value = '';
+  }
+});
+
+document.addEventListener('submit', (e) => {
+  const f = e.target;
+  if (f.dataset.form !== 'add-check') return;
+  e.preventDefault();
+  const text = f.text.value.trim();
+  if (!text) return;
+  store.upsert(currentTrip().id, 'checklist', { text, done: false });
+  render(true);
+  $('[data-form="add-check"] input')?.focus();
+});
+
+const saveNotes = debounce((tripId, value) => {
+  store.updateTrip(tripId, { notes: value });
+  const s = $('#notes-status');
+  if (s) s.textContent = 'Saved';
+}, 500);
+
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'trip-notes') return;
+  const s = $('#notes-status');
+  if (s) s.textContent = 'Saving…';
+  saveNotes(currentTrip().id, e.target.value);
+});
+
+async function shareItinerary(trip) {
+  const text = itineraryText(trip);
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: trip.name, text });
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Itinerary copied to the clipboard');
+  } catch {
+    openTextSheet('Itinerary', text);
+  }
+}
+
+function exportTrip(trip) {
+  const blob = new Blob([JSON.stringify(store.exportTrip(trip.id), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${slug(trip.name)}.json`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('Trip file downloaded');
+}
+
+let toastTimer;
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+}
+
+// ---------------------------------------------------------------- boot
+
+window.addEventListener('hashchange', () => render());
+window.addEventListener('storage', (e) => {
+  // Another tab changed the data: reload it so the two don't overwrite each other.
+  if (e.key === 'travelhelper.v1') location.reload();
+});
+
+// Keep the "now" line and past/upcoming styling current on today's itinerary.
+setInterval(() => {
+  const trip = currentTrip();
+  if (trip && currentTab() === 'itinerary' && !sheet.open && inRange(trip, todayISO())) render(true);
+}, 60000);
+
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+render();

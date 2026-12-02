@@ -1,2 +1,80 @@
 # TravelHelper
-Personal project to help with travel
+
+A mobile-friendly itinerary tracker for your trips. Plan each day on a timeline, see every stop on a map, jump to Google Maps or Naver Map, and keep your budget in check.
+
+It is a static web app: no server, no account, no build step. Your trips are saved in the browser on your device.
+
+## Features
+
+**Itinerary**
+- Day-by-day timeline with a day picker. It opens on today while you're travelling.
+- Each stop has a time range, a type, a location, an estimated cost and notes.
+- Travel distance between stops, with a one-tap **Directions** link.
+- A red **Now** line on today's timeline. Past stops fade, and you can tick stops off as done.
+
+**Map**
+- An OpenStreetMap map with numbered, colour-coded pins for each day and a dashed route connecting them.
+- Filter by day, tap a stop in the list to fly to its pin, or tap ◎ to see where you are.
+
+**Map links**
+- Every stop with a location gets a **Google Maps** link.
+- Stops in **South Korea** also get a **Naver Map** link. Naver searches the Korean place name when one is known (for example 경복궁), which works much better in Naver.
+
+**Budget**
+- Total budget against spending, how much is left, and a suggested daily allowance for the days remaining.
+- Optional home-currency conversion (for example KRW → USD) at a rate you set.
+- Spending by category and by day, plus how much you've paid in cash.
+- Log expenses yourself, or turn a stop's estimated cost into an expense with one tap.
+
+**Trip kit**
+- Packing/prep checklist and free-form trip notes.
+- Share the itinerary as text (KakaoTalk, messages, email).
+- Export or import a trip as a JSON file for backups or moving devices.
+
+**Also**
+- Installable on your phone's home screen, and the itinerary works offline.
+- Dark mode, and a clean print layout.
+
+## Use it
+
+### On GitHub Pages (recommended)
+
+1. In the repository, go to **Settings → Pages**.
+2. Under **Build and deployment**, choose **Deploy from a branch**, pick `main` and `/ (root)`, then **Save**.
+3. After a minute the app is live at `https://gorismash.github.io/TravelHelper/`.
+4. On your phone, open that link and use **Add to Home Screen** to install it like an app.
+
+### Locally
+
+Serve the folder with any static file server, for example:
+
+```bash
+python3 -m http.server 8000
+```
+
+Then open http://localhost:8000. Opening `index.html` directly as a file won't work, because browsers block JavaScript modules from `file://` URLs.
+
+## Good to know
+
+- **Data lives on your device.** Clearing your browser's site data deletes your trips, so use **Trip kit → Export file** to back them up. Different devices and browsers don't sync.
+- **Place search** uses OpenStreetMap's Nominatim service. Searching in Korean or adding the city ("Haeundae Busan") helps. If a place can't be found, you can still save its name as text: it will get map links but no pin.
+- **Exchange rates** are entered by you, not fetched. Update the rate in the trip details if it changes.
+
+## Project layout
+
+```
+index.html              App shell
+css/app.css             Styles (mobile-first, light/dark)
+js/app.js               Views, forms and actions
+js/store.js             Saving/loading trips (localStorage), sample trip
+js/geo.js               Place search, distances, Google/Naver links
+js/map.js               Leaflet map
+js/constants.js         Categories, currencies, day colours
+js/util.js              Date and money helpers
+sw.js                   Offline support
+vendor/leaflet/         Leaflet 1.9.4 (BSD-2-Clause), bundled
+```
+
+## License
+
+MIT. Map data © OpenStreetMap contributors.
