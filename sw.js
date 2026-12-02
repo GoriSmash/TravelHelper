@@ -1,7 +1,9 @@
 // Offline support: the app shell is cached so the itinerary opens without a
-// connection. Map tiles and place search always go to the network.
+// connection. When online, app files always come fresh from the network (so a
+// new deploy shows up on the next load); the cache is only a fallback.
+// Map tiles and place search always go to the network.
 
-const CACHE = 'travelhelper-v2';
+const CACHE = 'travelhelper-v3';
 const SHELL = [
   './',
   'index.html',
@@ -34,20 +36,19 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Same-origin files: serve from cache straight away, refresh the cache in the background.
+// Same-origin files: network first, falling back to the cached copy when offline.
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   event.respondWith(
-    caches.open(CACHE).then(async (cache) => {
-      const cached = await cache.match(req, { ignoreSearch: true });
-      const fresh = fetch(req)
-        .then((res) => {
-          if (res.ok) cache.put(req, res.clone());
-          return res;
-        })
-        .catch(() => cached);
-      return cached || fresh;
-    }),
+    fetch(req, { cache: 'no-cache' })
+      .then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(req, copy));
+        }
+        return res;
+      })
+      .catch(async () => (await caches.match(req, { ignoreSearch: true })) || caches.match('index.html')),
   );
 });
