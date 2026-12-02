@@ -29,6 +29,7 @@ It is a static web app: no server, no account, no build step. Your trips are sav
 
 **Trip kit**
 - Packing/prep checklist and free-form trip notes.
+- **Add to calendar:** download an `.ics` file for Google Calendar, Apple Calendar or Outlook. Times are set in each stop's own time zone, with notes and map links in every event.
 - Share the itinerary as text (KakaoTalk, messages, email).
 - **Send to another device:** creates a link that adds a copy of the trip on your phone or another computer. The trip rides inside the link (after the `#`), which browsers never send to a server, so it isn't uploaded anywhere.
 - Export or import a trip as a JSON file for backups.
@@ -73,6 +74,7 @@ js/store.js             Saving/loading trips (localStorage), sample trip
 js/geo.js               Place search, distances, Google/Naver links
 js/money.js             Currency conversion and live exchange rates
 js/transfer.js          Trip links for moving a trip between devices
+js/ics.js               Calendar (.ics) export with per-stop time zones
 js/map.js               Leaflet map
 js/constants.js         Categories, currencies, day colours
 js/util.js              Date and money helpers

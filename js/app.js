@@ -8,6 +8,7 @@ import {
 } from './geo.js';
 import { mountMap, unmountMap, focusMarker } from './map.js';
 import { tripLink, decodeTrip } from './transfer.js';
+import { buildIcs, zonesUsed } from './ics.js';
 import {
   hasFx, budgetCur, tripCurrencies, toBudget, approx, approxBudget, fetchRate, roundRate,
 } from './money.js';
@@ -35,6 +36,7 @@ const ICON = {
   dots: svg('<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>', 20),
   phone: svg('<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/>', 18),
   link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>', 18),
+  calPlus: svg('<rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4M12 12.5v5M9.5 15h5"/>', 18),
   refresh: svg('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>', 16),
   edit: svg('<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/>', 20),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
@@ -603,6 +605,7 @@ function renderKit(trip) {
       <h2 class="card-title">Share &amp; back up</h2>
       <p class="muted small">Your trips live in this browser only. Send a trip to your phone or another computer with a link, or export a file as a backup.</p>
       <div class="btn-row">
+        <button type="button" class="btn" data-action="calendar-trip">${ICON.calPlus}Add to calendar</button>
         <button type="button" class="btn" data-action="send-trip">${ICON.phone}Send to another device</button>
         <button type="button" class="btn" data-action="share-text">${ICON.share}Share itinerary</button>
         <button type="button" class="btn" data-action="export-trip">${ICON.download}Export file</button>
@@ -1162,6 +1165,9 @@ document.addEventListener('click', async (e) => {
     case 'send-trip':
       openSendSheet(trip);
       break;
+    case 'calendar-trip':
+      openCalendarSheet(trip);
+      break;
     default:
   }
 });
@@ -1273,6 +1279,7 @@ function openTripMenu(trip) {
     `${sheetHead(esc(trip.name))}
     <div class="sheet-body menu-list">
       <button type="button" class="menu-item" data-sheet="open">${ICON.calendar}<span>Open trip</span></button>
+      <button type="button" class="menu-item" data-sheet="calendar">${ICON.calPlus}<span>Add to calendar</span></button>
       <button type="button" class="menu-item" data-sheet="send">${ICON.phone}<span>Send to another device</span></button>
       <button type="button" class="menu-item" data-sheet="export">${ICON.download}<span>Export file (backup)</span></button>
       <button type="button" class="menu-item danger" data-sheet="delete">${ICON.trash}<span>Delete trip</span></button>
@@ -1282,6 +1289,9 @@ function openTripMenu(trip) {
         if (action === 'open') {
           closeSheet();
           go(`#/trip/${trip.id}`);
+        } else if (action === 'calendar') {
+          closeSheet();
+          openCalendarSheet(trip);
         } else if (action === 'send') {
           closeSheet();
           openSendSheet(trip);
@@ -1342,6 +1352,69 @@ async function openSendSheet(trip) {
         } else if (action === 'file') {
           exportTrip(trip);
         }
+      },
+    },
+  );
+}
+
+const TZ_NAMES = { 'Asia/Seoul': 'Seoul', 'America/New_York': 'US Eastern', 'America/Chicago': 'US Central', 'America/Denver': 'US Mountain', 'America/Los_Angeles': 'US Pacific', 'Asia/Tokyo': 'Tokyo' };
+
+function openCalendarSheet(trip) {
+  const timed = trip.events.filter((e) => e.startTime).length;
+  const anytime = trip.events.length - timed;
+  const zones = zonesUsed(trip).map((z) => TZ_NAMES[z] || z.split('/').pop().replace(/_/g, ' '));
+  openSheet(
+    `${sheetHead('Add to calendar')}
+    <div class="sheet-body">
+      <p>Downloads a calendar file with your ${plural(trip.events.length, 'stop')} (${fmtRange(trip.startDate, trip.endDate)}). Each stop includes its notes and map links.</p>
+      ${zones.length ? `<p class="note">Times are set in each stop's local time (${zones.map(esc).join(', ')}), so they show up correctly wherever you are. Stops without an end time last until the next one starts (up to 2 hours), or 1 hour otherwise.</p>` : ''}
+      <label class="field"><span>Reminder before each stop</span>
+        <select name="reminder">
+          <option value="0">None</option>
+          <option value="10">10 minutes before</option>
+          <option value="30">30 minutes before</option>
+          <option value="60">1 hour before</option>
+        </select>
+        <small class="hint">Apple Calendar uses these. Google Calendar ignores them and applies your calendar's default notifications.</small>
+      </label>
+      ${anytime ? `<label class="check-field"><input type="checkbox" name="includeAnytime" checked><span>Include ${plural(anytime, 'stop')} without a time as all-day items</span></label>` : ''}
+      <label class="check-field"><input type="checkbox" name="tripBanner" checked><span>Add an all-day “${esc(trip.name)}” banner across the trip</span></label>
+      <label class="check-field"><input type="checkbox" name="emoji" checked><span>Start titles with an icon (🍜 🏛️ 🚆) so types stand out</span></label>
+      <details class="how">
+        <summary>How to add it to Google Calendar</summary>
+        <ol class="steps">
+          <li>On a computer, open <strong>calendar.google.com</strong>. (Google's phone app can't import files.)</li>
+          <li>Recommended: next to <strong>Other calendars</strong>, click <strong>+ → Create new calendar</strong> and name it after the trip. You can then hide it, recolor it, or delete the whole trip in one step.</li>
+          <li>Click <strong>⚙ Settings → Import &amp; export</strong>, choose this file, pick that calendar, and click <strong>Import</strong>.</li>
+          <li>It syncs to the Google Calendar app on your phone automatically.</li>
+        </ol>
+      </details>
+      <details class="how">
+        <summary>iPhone / Apple Calendar</summary>
+        <ol class="steps">
+          <li>Download it in Safari and tap the file. Choose <strong>Add All</strong>, then a calendar (or a new one for this trip).</li>
+        </ol>
+      </details>
+      <p class="note">Importing again after changes adds updated copies of changed stops, and Google may skip stops it already has. For a clean re-import, delete the trip's calendar and import into a new one.</p>
+    </div>
+    <footer class="sheet-foot"><span class="spacer"></span><button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" class="btn primary">${ICON.download}Download .ics</button></footer>`,
+    {
+      onSubmit(data) {
+        const { ics, count } = buildIcs(store.getTrip(trip.id), {
+          reminder: Number(data.reminder) || 0,
+          includeAnytime: !anytime || data.includeAnytime === 'on',
+          tripBanner: data.tripBanner === 'on',
+          emoji: data.emoji === 'on',
+        });
+        const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `${slug(trip.name)}.ics`;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        toast(`Calendar file with ${plural(count, 'event')} downloaded`);
       },
     },
   );
