@@ -52,8 +52,13 @@ export function inKorea(loc) {
 
 const placeText = (loc) => loc.name || loc.address || '';
 
+// Search by name and address so Google opens the real place (with photos, hours and
+// reviews) even if the saved pin is slightly off. Coordinates are only a fallback.
 export function googleMapsUrl(loc) {
-  const query = hasCoords(loc) ? `${loc.lat},${loc.lng}` : placeText(loc);
+  const name = loc.name || '';
+  const addr = loc.address || '';
+  const text = addr.toLowerCase().startsWith(name.toLowerCase()) ? addr : [name, addr].filter(Boolean).join(', ');
+  const query = text || (hasCoords(loc) ? `${loc.lat},${loc.lng}` : '');
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
 }
 
