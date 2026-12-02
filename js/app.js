@@ -656,7 +656,7 @@ function openSheet(html, { onSubmit, onAction, onOpen } = {}) {
     if (el.hasAttribute('data-close')) closeSheet();
     else if (onAction) onAction(el.dataset.sheet, el, form);
   });
-  sheet.showModal();
+  if (!sheet.open) sheet.showModal(); // a sheet can replace another in place
   if (onOpen) onOpen(form);
 }
 
@@ -668,7 +668,9 @@ sheet.addEventListener('click', (e) => {
   if (e.target === sheet) closeSheet(); // backdrop tap
 });
 sheet.addEventListener('close', () => {
-  sheet.innerHTML = '';
+  // 'close' fires a moment after close(). If another sheet has opened since
+  // (e.g. a menu item that opens a new panel), leave its contents alone.
+  if (!sheet.open) sheet.innerHTML = '';
 });
 
 const sheetHead = (title) =>
@@ -1359,6 +1361,15 @@ async function openSendSheet(trip) {
 
 const TZ_NAMES = { 'Asia/Seoul': 'Seoul', 'America/New_York': 'US Eastern', 'America/Chicago': 'US Central', 'America/Denver': 'US Mountain', 'America/Los_Angeles': 'US Pacific', 'Asia/Tokyo': 'Tokyo' };
 
+const platform = () => {
+  const ua = navigator.userAgent;
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+  if (/Android/.test(ua)) return 'android';
+  return 'desktop';
+};
+
+const GOOGLE_IMPORT_URL = 'https://calendar.google.com/calendar/r/settings/export';
+
 function openCalendarSheet(trip) {
   const timed = trip.events.filter((e) => e.startTime).length;
   const anytime = trip.events.length - timed;
@@ -1366,7 +1377,12 @@ function openCalendarSheet(trip) {
   openSheet(
     `${sheetHead('Add to calendar')}
     <div class="sheet-body">
-      <p>Downloads a calendar file with your ${plural(trip.events.length, 'stop')} (${fmtRange(trip.startDate, trip.endDate)}). Each stop includes its notes and map links.</p>
+      <ol class="flow">
+        <li class="on"><span>1</span>Choose options</li>
+        <li><span>2</span>Download file</li>
+        <li><span>3</span>Import into your calendar</li>
+      </ol>
+      <p>This creates a calendar file with your ${plural(trip.events.length, 'stop')} (${fmtRange(trip.startDate, trip.endDate)}), each with its notes and map links. You then import that file into Google, Apple or Outlook calendar; the next screen shows you how.</p>
       ${zones.length ? `<p class="note">Times are set in each stop's local time (${zones.map(esc).join(', ')}), so they show up correctly wherever you are. Stops without an end time last until the next one starts (up to 2 hours), or 1 hour otherwise.</p>` : ''}
       <label class="field"><span>Reminder before each stop</span>
         <select name="reminder">
@@ -1380,41 +1396,102 @@ function openCalendarSheet(trip) {
       ${anytime ? `<label class="check-field"><input type="checkbox" name="includeAnytime" checked><span>Include ${plural(anytime, 'stop')} without a time as all-day items</span></label>` : ''}
       <label class="check-field"><input type="checkbox" name="tripBanner" checked><span>Add an all-day “${esc(trip.name)}” banner across the trip</span></label>
       <label class="check-field"><input type="checkbox" name="emoji" checked><span>Start titles with an icon (🍜 🏛️ 🚆) so types stand out</span></label>
-      <details class="how">
-        <summary>How to add it to Google Calendar</summary>
-        <ol class="steps">
-          <li>On a computer, open <strong>calendar.google.com</strong>. (Google's phone app can't import files.)</li>
-          <li>Recommended: next to <strong>Other calendars</strong>, click <strong>+ → Create new calendar</strong> and name it after the trip. You can then hide it, recolor it, or delete the whole trip in one step.</li>
-          <li>Click <strong>⚙ Settings → Import &amp; export</strong>, choose this file, pick that calendar, and click <strong>Import</strong>.</li>
-          <li>It syncs to the Google Calendar app on your phone automatically.</li>
-        </ol>
-      </details>
-      <details class="how">
-        <summary>iPhone / Apple Calendar</summary>
-        <ol class="steps">
-          <li>Download it in Safari and tap the file. Choose <strong>Add All</strong>, then a calendar (or a new one for this trip).</li>
-        </ol>
-      </details>
-      <p class="note">Importing again after changes adds updated copies of changed stops, and Google may skip stops it already has. For a clean re-import, delete the trip's calendar and import into a new one.</p>
+      <p class="form-error" role="alert" hidden></p>
     </div>
-    <footer class="sheet-foot"><span class="spacer"></span><button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" class="btn primary">${ICON.download}Download .ics</button></footer>`,
+    <footer class="sheet-foot"><span class="spacer"></span><button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" class="btn primary" id="cal-go">${ICON.download}Create calendar file</button></footer>`,
     {
-      onSubmit(data) {
-        const { ics, count } = buildIcs(store.getTrip(trip.id), {
+      onSubmit(data, form) {
+        const opts = {
           reminder: Number(data.reminder) || 0,
           includeAnytime: !anytime || data.includeAnytime === 'on',
           tripBanner: data.tripBanner === 'on',
           emoji: data.emoji === 'on',
-        });
-        const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = `${slug(trip.name)}.ics`;
-        document.body.append(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-        toast(`Calendar file with ${plural(count, 'event')} downloaded`);
+        };
+        const btn = $('#cal-go', form);
+        btn.disabled = true;
+        btn.classList.add('busy');
+        btn.innerHTML = `<span class="spinner" aria-hidden="true"></span>Creating your calendar file…`;
+        for (const el of form.querySelectorAll('input, select')) el.disabled = true;
+        $('.flow li:nth-child(2)', form).classList.add('on');
+        // A short pause so the progress state is visible; building the file itself is instant.
+        setTimeout(() => {
+          try {
+            const result = downloadIcs(store.getTrip(trip.id), opts);
+            showCalendarDone(trip, opts, result);
+          } catch (err) {
+            console.error(err);
+            btn.disabled = false;
+            btn.classList.remove('busy');
+            btn.innerHTML = `${ICON.download}Try again`;
+            for (const el of form.querySelectorAll('input, select')) el.disabled = false;
+            formError(form, "Something went wrong creating the file. Please try again.");
+          }
+        }, 450);
+        return false; // keep the sheet open; it turns into the "done" screen
+      },
+    },
+  );
+}
+
+function downloadIcs(trip, opts) {
+  const { ics, count } = buildIcs(trip, opts);
+  const filename = `${slug(trip.name)}.ics`;
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  return { count, filename };
+}
+
+function showCalendarDone(trip, opts, { count, filename }) {
+  const p = platform();
+  const steps = {
+    desktop: `<ol class="steps">
+        <li>Open Google Calendar's import page (button below).</li>
+        <li>Optional but recommended: first create a calendar just for this trip. In the left sidebar, click <strong>+</strong> next to <strong>Other calendars</strong> → <strong>Create new calendar</strong>, and name it “${esc(trip.name)}”. It appears under <strong>My calendars</strong>.</li>
+        <li>Under <strong>Import</strong>, click <strong>Select file from your computer</strong> and choose <strong>${esc(filename)}</strong> from your Downloads folder.</li>
+        <li>In <strong>Add to calendar</strong>, pick the trip's calendar, then click <strong>Import</strong>. Google says how many events it added.</li>
+      </ol>
+      <p class="note">Using Apple Calendar or Outlook? Just double-click the downloaded file.</p>`,
+    ios: `<ol class="steps">
+        <li>Safari shows the file's events. If it doesn't, tap the download icon in the address bar, then the file.</li>
+        <li>Tap <strong>Add All</strong> and choose a calendar. If you use Google Calendar, pick your Google calendar.</li>
+      </ol>`,
+    android: `<ol class="steps">
+        <li>The file is in your <strong>Downloads</strong>.</li>
+        <li>Google Calendar's phone app can't import files. Import it on a computer at calendar.google.com (<strong>Settings → Import &amp; export</strong>), and it syncs to your phone. Or open the file with Samsung Calendar if you have it.</li>
+      </ol>`,
+  }[p];
+  openSheet(
+    `${sheetHead('Calendar file ready')}
+    <div class="sheet-body">
+      <ol class="flow">
+        <li class="on"><span>✓</span>Choose options</li>
+        <li class="on"><span>✓</span>Download file</li>
+        <li class="on now"><span>3</span>Import into your calendar</li>
+      </ol>
+      <div class="done-card" role="status">
+        <div class="done-icon" aria-hidden="true">✓</div>
+        <div><strong>${esc(filename)}</strong><span class="muted">${plural(count, 'event')}${opts.tripBanner ? ' + trip banner' : ''} · saved to ${p === 'ios' ? 'your downloads' : 'your Downloads folder'}</span></div>
+      </div>
+      <p><strong>Nothing has been added to your calendar yet.</strong> Finish with these steps:</p>
+      ${steps}
+    </div>
+    <footer class="sheet-foot">
+      <button type="button" class="btn ghost" data-sheet="again">${ICON.download}Download again</button>
+      <span class="spacer"></span>
+      ${p === 'ios' ? '<button type="button" class="btn primary" data-close>Done</button>' : `<a class="btn primary" href="${GOOGLE_IMPORT_URL}" target="_blank" rel="noopener">Open Google Calendar import</a>`}
+    </footer>`,
+    {
+      onAction(action) {
+        if (action === 'again') {
+          downloadIcs(store.getTrip(trip.id), opts);
+          toast('Downloaded again');
+        }
       },
     },
   );

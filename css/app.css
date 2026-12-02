@@ -1156,3 +1156,30 @@ input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb
 .how { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
 .how summary { cursor: pointer; font-weight: 650; }
 .how .steps { margin-top: 10px; font-size: 0.9rem; }
+
+/* ---------- step indicator, progress and "done" screens ---------- */
+
+.flow { list-style: none; margin: 0; padding: 0; display: flex; gap: 6px; font-size: 0.78rem; color: var(--muted); }
+.flow li { flex: 1; display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 10px; background: var(--surface-2); line-height: 1.2; }
+.flow li span { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--border); color: var(--text); font-weight: 700; font-size: 0.72rem; }
+.flow li.on { color: var(--text); font-weight: 600; }
+.flow li.on span { background: var(--primary); color: var(--primary-ink); }
+.flow li.now { outline: 2px solid var(--primary); outline-offset: -2px; background: var(--primary-soft); }
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: spin 0.7s linear infinite;
+  flex: none;
+}
+
+.btn:disabled { cursor: progress; }
+.btn.primary.busy { opacity: 0.85; }
+
+.done-card { display: flex; align-items: center; gap: 14px; padding: 14px; border-radius: 14px; background: var(--primary-soft); border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); }
+.done-card > div:last-child { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.done-icon { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--primary); color: var(--primary-ink); font-size: 1.3rem; font-weight: 800; animation: pop 0.35s cubic-bezier(0.2, 1.4, 0.4, 1); }
+@keyframes pop { from { transform: scale(0.4); opacity: 0; } }
