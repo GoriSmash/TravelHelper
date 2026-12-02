@@ -30,7 +30,9 @@ It is a static web app: no server, no account, no build step. Your trips are sav
 **Trip kit**
 - Packing/prep checklist and free-form trip notes.
 - Share the itinerary as text (KakaoTalk, messages, email).
-- Export or import a trip as a JSON file for backups or moving devices.
+- **Send to another device:** creates a link that adds a copy of the trip on your phone or another computer. The trip rides inside the link (after the `#`), which browsers never send to a server, so it isn't uploaded anywhere.
+- Export or import a trip as a JSON file for backups.
+- Delete a trip from its **⋯** menu on the home screen or from Trip kit, with a few seconds to **Undo**.
 
 **Also**
 - Installable on your phone's home screen, and the itinerary works offline.
@@ -70,6 +72,7 @@ js/app.js               Views, forms and actions
 js/store.js             Saving/loading trips (localStorage), sample trip
 js/geo.js               Place search, distances, Google/Naver links
 js/money.js             Currency conversion and live exchange rates
+js/transfer.js          Trip links for moving a trip between devices
 js/map.js               Leaflet map
 js/constants.js         Categories, currencies, day colours
 js/util.js              Date and money helpers

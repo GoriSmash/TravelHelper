@@ -134,8 +134,18 @@ export function updateTrip(id, patch) {
   return state.trips[i];
 }
 
+/** Remove a trip. Returns what's needed to undo it with restoreTrip(). */
 export function deleteTrip(id) {
-  state.trips = state.trips.filter((t) => t.id !== id);
+  const index = state.trips.findIndex((t) => t.id === id);
+  if (index < 0) return null;
+  const [trip] = state.trips.splice(index, 1);
+  save();
+  return { trip, index };
+}
+
+export function restoreTrip({ trip, index }) {
+  if (getTrip(trip.id)) return;
+  state.trips.splice(Math.min(index, state.trips.length), 0, trip);
   save();
 }
 

@@ -7,6 +7,7 @@ import {
   searchPlaces, hasCoords, inKorea, googleMapsUrl, naverMapUrl, directionsUrl, distanceKm, fmtDistance, legIcon, boundsOf,
 } from './geo.js';
 import { mountMap, unmountMap, focusMarker } from './map.js';
+import { tripLink, decodeTrip } from './transfer.js';
 import {
   hasFx, budgetCur, tripCurrencies, toBudget, approx, approxBudget, fetchRate, roundRate,
 } from './money.js';
@@ -31,6 +32,9 @@ const ICON = {
   back: svg('<path d="M15 18l-6-6 6-6"/>'),
   chevL: svg('<path d="M15 18l-6-6 6-6"/>', 20),
   chevR: svg('<path d="M9 18l6-6-6-6"/>', 20),
+  dots: svg('<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>', 20),
+  phone: svg('<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/>', 18),
+  link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>', 18),
   refresh: svg('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>', 16),
   edit: svg('<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/>', 20),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
@@ -73,6 +77,7 @@ function render(keepScroll = false) {
   } else {
     renderHome();
     document.title = 'Travel Helper';
+    if (route.parts[0] === 'import' && route.parts[1]) openImportLink(route.parts[1]);
   }
   window.scrollTo(0, keepScroll ? y : 0);
 }
@@ -142,12 +147,15 @@ function renderHome() {
 
   const card = (t) => {
     const st = tripStatus(t);
-    return `<a class="trip-card" href="#/trip/${t.id}">
-      <span class="pill ${st.kind}">${esc(st.text)}</span>
-      <h2>${esc(t.name)}</h2>
-      <p class="muted">${esc(t.destination)}${t.destination ? ' · ' : ''}${fmtRange(t.startDate, t.endDate)}</p>
-      <p class="trip-meta">${plural(tripLength(t), 'day')} · ${plural(t.events.length, 'stop')}${t.budget ? ` · ${fmtMoney(t.budget, budgetCur(t))} budget` : ''}</p>
-    </a>`;
+    return `<div class="trip-item">
+      <a class="trip-card" href="#/trip/${t.id}">
+        <span class="pill ${st.kind}">${esc(st.text)}</span>
+        <h2>${esc(t.name)}</h2>
+        <p class="muted">${esc(t.destination)}${t.destination ? ' · ' : ''}${fmtRange(t.startDate, t.endDate)}</p>
+        <p class="trip-meta">${plural(tripLength(t), 'day')} · ${plural(t.events.length, 'stop')}${t.budget ? ` · ${fmtMoney(t.budget, budgetCur(t))} budget` : ''}</p>
+      </a>
+      <button type="button" class="icon-btn trip-menu" data-action="trip-menu" data-id="${t.id}" aria-label="Options for ${esc(t.name)}">${ICON.dots}</button>
+    </div>`;
   };
 
   view.innerHTML = `<section class="home">
@@ -593,8 +601,9 @@ function renderKit(trip) {
 
     <section class="card">
       <h2 class="card-title">Share &amp; back up</h2>
-      <p class="muted small">Your trips live in this browser only. Export a file to back up a trip or move it to another device.</p>
+      <p class="muted small">Your trips live in this browser only. Send a trip to your phone or another computer with a link, or export a file as a backup.</p>
       <div class="btn-row">
+        <button type="button" class="btn" data-action="send-trip">${ICON.phone}Send to another device</button>
         <button type="button" class="btn" data-action="share-text">${ICON.share}Share itinerary</button>
         <button type="button" class="btn" data-action="export-trip">${ICON.download}Export file</button>
       </div>
@@ -1143,11 +1152,15 @@ document.addEventListener('click', async (e) => {
       exportTrip(trip);
       break;
     case 'delete-trip':
-      if (confirm(`Delete “${trip.name}” and everything in it? This can't be undone.`)) {
-        store.deleteTrip(trip.id);
-        go('#/');
-        toast('Trip deleted');
-      }
+      deleteTripWithUndo(trip);
+      break;
+    case 'trip-menu': {
+      const t = store.getTrip(id);
+      if (t) openTripMenu(t);
+      break;
+    }
+    case 'send-trip':
+      openSendSheet(trip);
       break;
     default:
   }
@@ -1226,11 +1239,147 @@ function exportTrip(trip) {
 }
 
 let toastTimer;
-function toast(msg) {
-  toastEl.textContent = msg;
+function toast(msg, { action, onAction, duration } = {}) {
+  toastEl.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button" class="toast-action">${esc(action)}</button>` : ''}`;
+  toastEl.classList.toggle('has-action', !!action);
   toastEl.classList.add('show');
+  if (action) {
+    $('.toast-action', toastEl).addEventListener('click', () => {
+      toastEl.classList.remove('show');
+      onAction();
+    }, { once: true });
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), duration || (action ? 7000 : 2600));
+}
+
+function deleteTripWithUndo(trip) {
+  const removed = store.deleteTrip(trip.id);
+  if (!removed) return;
+  closeSheet();
+  go('#/');
+  toast(`Deleted “${trip.name}”`, {
+    action: 'Undo',
+    onAction() {
+      store.restoreTrip(removed);
+      render(true);
+      toast('Trip restored');
+    },
+  });
+}
+
+function openTripMenu(trip) {
+  openSheet(
+    `${sheetHead(esc(trip.name))}
+    <div class="sheet-body menu-list">
+      <button type="button" class="menu-item" data-sheet="open">${ICON.calendar}<span>Open trip</span></button>
+      <button type="button" class="menu-item" data-sheet="send">${ICON.phone}<span>Send to another device</span></button>
+      <button type="button" class="menu-item" data-sheet="export">${ICON.download}<span>Export file (backup)</span></button>
+      <button type="button" class="menu-item danger" data-sheet="delete">${ICON.trash}<span>Delete trip</span></button>
+    </div>`,
+    {
+      onAction(action) {
+        if (action === 'open') {
+          closeSheet();
+          go(`#/trip/${trip.id}`);
+        } else if (action === 'send') {
+          closeSheet();
+          openSendSheet(trip);
+        } else if (action === 'export') {
+          closeSheet();
+          exportTrip(trip);
+        } else if (action === 'delete') {
+          deleteTripWithUndo(trip);
+        }
+      },
+    },
+  );
+}
+
+async function openSendSheet(trip) {
+  let link;
+  try {
+    link = await tripLink(store.getTrip(trip.id));
+  } catch {
+    toast("Couldn't create a link. Use Export file instead.");
+    return;
+  }
+  const canShare = !!navigator.share;
+  openSheet(
+    `${sheetHead('Send to another device')}
+    <div class="sheet-body">
+      <ol class="steps">
+        <li>${canShare ? 'Tap <strong>Share link</strong> and send it to yourself' : 'Copy the link and send it to yourself'}, for example by email, text or KakaoTalk.</li>
+        <li>Open the link on your phone or other computer.</li>
+        <li>Tap <strong>Add trip</strong>. A copy is saved on that device.</li>
+      </ol>
+      <p class="note">The link contains the whole trip, notes included, so only send it to yourself or people you trust. The trip goes straight from link to device and isn't uploaded anywhere. Copies don't stay in sync, so send it again after big changes.</p>
+      <input class="link-box" value="${esc(link)}" readonly aria-label="Trip link">
+    </div>
+    <footer class="sheet-foot">
+      <button type="button" class="btn ghost" data-sheet="file">${ICON.download}File instead</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn${canShare ? '' : ' primary'}" data-sheet="copy">${ICON.link}Copy</button>
+      ${canShare ? `<button type="button" class="btn primary" data-sheet="share">${ICON.share}Share link</button>` : ''}
+    </footer>`,
+    {
+      async onAction(action, el, form) {
+        if (action === 'copy') {
+          try {
+            await navigator.clipboard.writeText(link);
+            toast('Link copied');
+          } catch {
+            const box = $('.link-box', form);
+            box.focus();
+            box.select();
+          }
+        } else if (action === 'share') {
+          try {
+            await navigator.share({ title: `${trip.name} · Travel Helper`, url: link });
+          } catch {
+            /* cancelled */
+          }
+        } else if (action === 'file') {
+          exportTrip(trip);
+        }
+      },
+    },
+  );
+}
+
+async function openImportLink(code) {
+  history.replaceState(null, '', '#/'); // don't keep the trip data in the address bar or re-import on reload
+  route = parseRoute();
+  let data;
+  try {
+    data = await decodeTrip(code);
+  } catch (err) {
+    // Our own messages start with "This"; anything else means the link got cut off or garbled.
+    alert(/^This /.test(err.message || '') ? err.message : 'This trip link is incomplete or damaged. Try sending it again, or use an exported file instead.');
+    return;
+  }
+  const name = String(data.name || 'Untitled trip');
+  const events = Array.isArray(data.events) ? data.events.length : 0;
+  const twin = store.getTrips().find((t) => t.name === name && t.startDate === data.startDate);
+  openSheet(
+    `${sheetHead('Add this trip?')}
+    <div class="sheet-body">
+      <div class="import-card">
+        <strong>${esc(name)}</strong>
+        <span class="muted">${esc(data.destination || '')}${data.destination ? ' · ' : ''}${fmtRange(data.startDate, data.endDate)}</span>
+        <span class="muted small">${plural(events, 'stop')}</span>
+      </div>
+      ${twin ? `<p class="note">You already have a trip called “${esc(name)}” on this device. Adding this creates a second copy; you can delete the old one afterwards.</p>` : ''}
+    </div>
+    <footer class="sheet-foot"><span class="spacer"></span><button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" class="btn primary">Add trip</button></footer>`,
+    {
+      onSubmit() {
+        const t = store.importTrip(data);
+        go(`#/trip/${t.id}`);
+        toast(`Added “${t.name}”`);
+      },
+    },
+  );
 }
 
 // Swipe left/right on the itinerary to change day.

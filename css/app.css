@@ -1105,3 +1105,50 @@ input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb
   .view { padding: 0; }
   .ev-card { box-shadow: none; break-inside: avoid; }
 }
+
+/* ---------- trip menu, sending, undo ---------- */
+
+.trip-item { position: relative; }
+.trip-item .trip-card { padding-right: 56px; }
+.trip-menu { position: absolute; top: 8px; right: 8px; color: var(--muted); }
+
+.menu-list { gap: 4px; padding-top: 8px; }
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  text-align: left;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.menu-item:hover { background: var(--surface-2); }
+.menu-item svg { width: 20px; height: 20px; color: var(--muted); flex: none; }
+.menu-item.danger, .menu-item.danger svg { color: var(--danger); }
+
+.steps { margin: 0; padding-left: 22px; display: grid; gap: 8px; }
+.note { font-size: 0.85rem; color: var(--muted); background: var(--surface-2); border-radius: 10px; padding: 10px 12px; }
+.link-box { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace !important; color: var(--muted) !important; }
+
+.import-card { display: grid; gap: 2px; padding: 14px; border-radius: 12px; background: var(--primary-soft); }
+.import-card strong { font-size: 1.1rem; }
+
+.toast { display: flex; align-items: center; gap: 14px; }
+.toast.has-action { pointer-events: auto; padding-right: 8px; }
+.toast-action {
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-weight: 800;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+@media (prefers-color-scheme: light) { .toast-action { color: #5eead4; } }
