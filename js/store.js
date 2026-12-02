@@ -61,16 +61,30 @@ function normalizeLocation(loc) {
 export function normalizeTrip(t) {
   const start = isISODate(t.startDate) ? t.startDate : todayISO();
   const end = isISODate(t.endDate) && t.endDate >= start ? t.endDate : start;
+  const currency = String(t.currency || 'USD').toUpperCase();
+  let homeCurrency = String(t.homeCurrency || '').toUpperCase();
+  if (homeCurrency === currency) homeCurrency = '';
+  // `fx` = local units per 1 home unit. Older saves stored the inverse as `rate`.
+  let fx = num(t.fx);
+  if (!fx && num(t.rate) > 0) fx = 1 / num(t.rate);
+  if (!homeCurrency) fx = 0;
+  const codes = [currency, homeCurrency].filter(Boolean);
+  const pick = (c) => {
+    const code = String(c || '').toUpperCase();
+    return codes.includes(code) ? code : currency;
+  };
   return {
     id: t.id || uid(),
     name: String(t.name || 'Untitled trip'),
     destination: String(t.destination || ''),
     startDate: start,
     endDate: end,
-    currency: String(t.currency || 'USD').toUpperCase(),
+    currency,
+    homeCurrency,
+    fx,
+    fxDate: String(t.fxDate || ''),
+    budgetCurrency: pick(t.budgetCurrency),
     budget: num(t.budget),
-    homeCurrency: String(t.homeCurrency || '').toUpperCase(),
-    rate: num(t.rate),
     notes: String(t.notes || ''),
     events: (Array.isArray(t.events) ? t.events : []).map((e) => ({
       id: e.id || uid(),
@@ -81,6 +95,7 @@ export function normalizeTrip(t) {
       category: String(e.category || 'other'),
       location: normalizeLocation(e.location),
       cost: num(e.cost),
+      costCurrency: pick(e.costCurrency),
       notes: String(e.notes || ''),
       done: !!e.done,
     })),
@@ -88,6 +103,7 @@ export function normalizeTrip(t) {
       id: x.id || uid(),
       description: String(x.description || 'Expense'),
       amount: num(x.amount),
+      currency: pick(x.currency),
       category: String(x.category || 'other'),
       date: isISODate(x.date) ? x.date : start,
       method: String(x.method || 'card'),
@@ -167,9 +183,11 @@ export function addSampleTrip() {
     startDate: s,
     endDate: d(3),
     currency: 'KRW',
-    budget: 2500000,
     homeCurrency: 'USD',
-    rate: 0.00072,
+    fx: 1390,
+    fxDate: todayISO(),
+    budgetCurrency: 'USD',
+    budget: 1800,
     notes: 'Emergency: 112 (police), 119 (fire/ambulance), 1330 (tourist helpline, English).',
     events: [
       ev(d(0), '14:00', '15:30', 'transport', 'Land at Incheon Airport', kr('Incheon International Airport', '인천국제공항', 37.4602, 126.4407), 0, 'Pick up T-money card and eSIM at arrivals.'),
@@ -187,7 +205,7 @@ export function addSampleTrip() {
       ev(d(3), '15:00', '', 'transport', 'Fly home from Gimhae Airport', kr('Gimhae International Airport', '김해국제공항', 35.1795, 128.9382)),
     ],
     expenses: [
-      { description: 'Flights', amount: 1100000, category: 'transport', date: s, method: 'card' },
+      { description: 'Flights', amount: 790, currency: 'USD', category: 'transport', date: s, method: 'card' },
       { description: 'Hotels (3 nights)', amount: 480000, category: 'lodging', date: s, method: 'card' },
       { description: 'T-money card top-up', amount: 30000, category: 'transport', date: s, method: 'cash' },
     ],

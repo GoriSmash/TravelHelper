@@ -7,7 +7,7 @@ It is a static web app: no server, no account, no build step. Your trips are sav
 ## Features
 
 **Itinerary**
-- Day-by-day timeline with a day picker. It opens on today while you're travelling.
+- Day-by-day timeline. The day picker stays pinned at the top, and you can change day by tapping a day, using the ‹ › buttons, swiping left/right, or pressing the arrow keys. It opens on today while you're travelling.
 - Each stop has a time range, a type, a location, an estimated cost and notes.
 - Travel distance between stops, with a one-tap **Directions** link.
 - A red **Now** line on today's timeline. Past stops fade, and you can tick stops off as done.
@@ -21,8 +21,9 @@ It is a static web app: no server, no account, no build step. Your trips are sav
 - Stops in **South Korea** also get a **Naver Map** link. Naver searches the Korean place name when one is known (for example 경복궁), which works much better in Naver.
 
 **Budget**
+- Track the budget in your home currency (e.g. USD) while paying in the local one (e.g. KRW). Each expense or stop cost can be entered in either currency and is converted for the totals.
+- **Get today's rate** fetches a live exchange rate, or you can type your own.
 - Total budget against spending, how much is left, and a suggested daily allowance for the days remaining.
-- Optional home-currency conversion (for example KRW → USD) at a rate you set.
 - Spending by category and by day, plus how much you've paid in cash.
 - Log expenses yourself, or turn a stop's estimated cost into an expense with one tap.
 
@@ -58,7 +59,7 @@ Then open http://localhost:8000. Opening `index.html` directly as a file won't w
 
 - **Data lives on your device.** Clearing your browser's site data deletes your trips, so use **Trip kit → Export file** to back them up. Different devices and browsers don't sync.
 - **Place search** uses OpenStreetMap's Nominatim service. Searching in Korean or adding the city ("Haeundae Busan") helps. If a place can't be found, you can still save its name as text: it will get map links but no pin.
-- **Exchange rates** are entered by you, not fetched. Update the rate in the trip details if it changes.
+- **Exchange rates** are only fetched when you tap **Get today's rate** or **Update rate**, from open.er-api.com. Every amount is converted at the trip's current rate.
 
 ## Project layout
 
@@ -68,6 +69,7 @@ css/app.css             Styles (mobile-first, light/dark)
 js/app.js               Views, forms and actions
 js/store.js             Saving/loading trips (localStorage), sample trip
 js/geo.js               Place search, distances, Google/Naver links
+js/money.js             Currency conversion and live exchange rates
 js/map.js               Leaflet map
 js/constants.js         Categories, currencies, day colours
 js/util.js              Date and money helpers

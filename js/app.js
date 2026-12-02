@@ -7,6 +7,9 @@ import {
   searchPlaces, hasCoords, inKorea, googleMapsUrl, naverMapUrl, directionsUrl, distanceKm, fmtDistance, legIcon, boundsOf,
 } from './geo.js';
 import { mountMap, unmountMap, focusMarker } from './map.js';
+import {
+  hasFx, budgetCur, tripCurrencies, toBudget, approx, approxBudget, fetchRate, roundRate,
+} from './money.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const topbar = $('#topbar');
@@ -26,6 +29,9 @@ const ICON = {
   wallet: svg('<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H19v2.5"/><rect x="3" y="7.5" width="18" height="12.5" rx="2.5"/><path d="M16.5 13.75h.01"/>'),
   kit: svg('<path d="M10 6h10M10 12h10M10 18h10"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5 2.5-2.5M3.5 18l1.5 1.5 2.5-2.5"/>'),
   back: svg('<path d="M15 18l-6-6 6-6"/>'),
+  chevL: svg('<path d="M15 18l-6-6 6-6"/>', 20),
+  chevR: svg('<path d="M9 18l6-6-6-6"/>', 20),
+  refresh: svg('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>', 16),
   edit: svg('<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/>', 20),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
   close: svg('<path d="M6 6l12 12M18 6 6 18"/>', 20),
@@ -140,7 +146,7 @@ function renderHome() {
       <span class="pill ${st.kind}">${esc(st.text)}</span>
       <h2>${esc(t.name)}</h2>
       <p class="muted">${esc(t.destination)}${t.destination ? ' · ' : ''}${fmtRange(t.startDate, t.endDate)}</p>
-      <p class="trip-meta">${plural(tripLength(t), 'day')} · ${plural(t.events.length, 'stop')}${t.budget ? ` · ${fmtMoney(t.budget, t.currency)}` : ''}</p>
+      <p class="trip-meta">${plural(tripLength(t), 'day')} · ${plural(t.events.length, 'stop')}${t.budget ? ` · ${fmtMoney(t.budget, budgetCur(t))} budget` : ''}</p>
     </a>`;
   };
 
@@ -191,29 +197,114 @@ function pickDay(trip, days, q) {
   return days.includes(today) ? today : days[0];
 }
 
+let currentDay = null;
+
 function renderItinerary(trip, q) {
   const days = tripDays(trip);
   const day = pickDay(trip, days, q);
+  currentDay = day;
+  const today = todayISO();
+  const chips = days.map((d) => dayChip(trip, d, d === day, today)).join('');
+  view.innerHTML = `
+    ${scroller('day-strip', 'Trip days', chips)}
+    ${daySection(trip, day, days)}
+    <button type="button" class="fab" data-action="new-event" data-date="${day}" aria-label="Add a stop">${ICON.plus}</button>`;
+  setupScrollers();
+  centerActive('.day-strip', '.day-chip.active', false);
+}
+
+function dayChip(trip, d, on, today) {
+  const n = trip.events.filter((e) => e.date === d).length;
+  return `<a class="day-chip${on ? ' active' : ''}${d === today ? ' today' : ''}" href="#/trip/${trip.id}?day=${d}" data-day="${d}" style="--c:${dayColor(dayIndex(trip, d))}"${on ? ' aria-current="date"' : ''}>
+    <span class="dc-label">${dayLabel(trip, d)}</span>
+    <span class="dc-date">${fmtDay(d, { weekday: 'short', day: 'numeric' })}</span>
+    <span class="dc-count">${n ? plural(n, 'stop') : 'free'}</span>
+  </a>`;
+}
+
+/** A horizontally scrolling row with fading edges and (on desktop) arrow buttons. */
+function scroller(cls, label, inner) {
+  return `<div class="scroll-wrap">
+    <button type="button" class="strip-arrow prev" data-action="scroll-strip" data-dir="-1" aria-label="Scroll left" tabindex="-1">${ICON.chevL}</button>
+    <nav class="scroller ${cls}" aria-label="${label}">${inner}</nav>
+    <button type="button" class="strip-arrow next" data-action="scroll-strip" data-dir="1" aria-label="Scroll right" tabindex="-1">${ICON.chevR}</button>
+  </div>`;
+}
+
+function setupScrollers() {
+  for (const wrap of view.querySelectorAll('.scroll-wrap')) {
+    const s = $('.scroller', wrap);
+    const update = () => {
+      const max = s.scrollWidth - s.clientWidth;
+      wrap.classList.toggle('can-left', s.scrollLeft > 2);
+      wrap.classList.toggle('can-right', s.scrollLeft < max - 2);
+    };
+    s.addEventListener('scroll', update, { passive: true });
+    // A normal mouse wheel scrolls the row sideways.
+    s.addEventListener('wheel', (e) => {
+      if (s.scrollWidth <= s.clientWidth || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+      s.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }, { passive: false });
+    update();
+  }
+}
+
+function centerActive(stripSel, activeSel, smooth) {
+  const s = $(stripSel);
+  const c = s && $(activeSel, s);
+  if (!c) return;
+  const sr = s.getBoundingClientRect();
+  const cr = c.getBoundingClientRect();
+  s.scrollTo({ left: s.scrollLeft + (cr.left - sr.left) - (sr.width - cr.width) / 2, behavior: smooth ? 'smooth' : 'auto' });
+}
+
+/** Switch the itinerary to another day in place, with a slide in the direction of travel. */
+function switchDay(day) {
+  const trip = currentTrip();
+  if (!trip || currentTab() !== 'itinerary') return;
+  const days = tripDays(trip);
+  if (!days.includes(day) || day === currentDay) return;
+  const dir = day > currentDay ? 'next' : 'prev';
+  currentDay = day;
+  history.replaceState(null, '', `#/trip/${trip.id}?day=${day}`);
+  route = parseRoute();
+  for (const c of view.querySelectorAll('.day-chip')) {
+    const on = c.dataset.day === day;
+    c.classList.toggle('active', on);
+    if (on) c.setAttribute('aria-current', 'date');
+    else c.removeAttribute('aria-current');
+  }
+  const old = $('.day');
+  old.insertAdjacentHTML('afterend', daySection(trip, day, days));
+  old.remove();
+  $('.day').classList.add(`enter-${dir}`);
+  const fab = $('.fab');
+  if (fab) fab.dataset.date = day;
+  centerActive('.day-strip', '.day-chip.active', true);
+  if (window.scrollY > 0) window.scrollTo({ top: 0 });
+}
+
+function stepDay(delta) {
+  const trip = currentTrip();
+  if (!trip) return;
+  const days = tripDays(trip);
+  const target = days[days.indexOf(currentDay) + delta];
+  if (target) switchDay(target);
+}
+
+function daySection(trip, day, days) {
   const today = todayISO();
   const color = dayColor(dayIndex(trip, day));
-
-  const chips = days
-    .map((d) => {
-      const n = trip.events.filter((e) => e.date === d).length;
-      const on = d === day;
-      return `<a class="day-chip${on ? ' active' : ''}${d === today ? ' today' : ''}" href="#/trip/${trip.id}?day=${d}" style="--c:${dayColor(dayIndex(trip, d))}"${on ? ' aria-current="date"' : ''}>
-        <span class="dc-label">${dayLabel(trip, d)}</span>
-        <span class="dc-date">${fmtDay(d, { weekday: 'short', day: 'numeric' })}</span>
-        <span class="dc-count">${n ? plural(n, 'stop') : 'free'}</span>
-      </a>`;
-    })
-    .join('');
+  const i = days.indexOf(day);
+  const prevDay = days[i - 1];
+  const nextDay = days[i + 1];
 
   const events = sortEvents(trip.events.filter((e) => e.date === day));
   const located = events.filter((e) => hasCoords(e.location));
   let dist = 0;
-  for (let i = 1; i < located.length; i++) dist += distanceKm(located[i - 1].location, located[i].location);
-  const dayCost = sum(events, (e) => e.cost);
+  for (let k = 1; k < located.length; k++) dist += distanceKm(located[k - 1].location, located[k].location);
+  const dayCost = sum(events, (e) => toBudget(trip, e.cost, e.costCurrency));
 
   // Timeline, with a travel leg between consecutive located stops and a "now" line on today.
   const isToday = day === today;
@@ -243,29 +334,32 @@ function renderItinerary(trip, q) {
   const stats = [
     plural(events.length, 'stop'),
     dist ? `≈ ${fmtDistance(dist)} of travel` : '',
-    dayCost ? `${fmtMoney(dayCost, trip.currency)} planned` : '',
+    dayCost ? `${fmtMoney(dayCost, budgetCur(trip))} planned` : '',
   ].filter(Boolean).join(' · ');
 
-  view.innerHTML = `
-    <nav class="day-strip" aria-label="Trip days">${chips}</nav>
-    <section class="day" style="--c:${color}">
-      <header class="day-head">
-        <div>
-          <h1>${dayLabel(trip, day)}${isToday ? ' <span class="pill now">Today</span>' : ''}</h1>
-          <p class="day-date">${fmtDay(day, { weekday: 'long', month: 'long', day: 'numeric' })}</p>
-          <p class="muted small">${stats}</p>
+  const jumpToday = days.includes(today) && day !== today
+    ? `<button type="button" class="btn small today-jump" data-action="go-day" data-day="${today}">Jump to today</button>` : '';
+
+  return `<section class="day" style="--c:${color}" data-day="${day}">
+    <header class="day-head">
+      <div class="day-head-main">
+        <h1>${dayLabel(trip, day)}${isToday ? ' <span class="pill now">Today</span>' : ''}</h1>
+        <p class="day-date">${fmtDay(day, { weekday: 'long', month: 'long', day: 'numeric' })}</p>
+        <p class="muted small">${stats}</p>
+      </div>
+      <div class="day-tools">
+        <div class="stepper">
+          <button type="button" class="icon-btn" data-action="go-day" data-day="${prevDay || ''}"${prevDay ? '' : ' disabled'} aria-label="Previous day">${ICON.chevL}</button>
+          <button type="button" class="icon-btn" data-action="go-day" data-day="${nextDay || ''}"${nextDay ? '' : ' disabled'} aria-label="Next day">${ICON.chevR}</button>
         </div>
         ${located.length ? `<a class="btn small" href="#/trip/${trip.id}/map?day=${day}">${ICON.mapSm}Map</a>` : ''}
-      </header>
-      ${events.length
-        ? `<ol class="timeline">${items.join('')}</ol>`
-        : `<div class="empty"><p>Nothing planned for this day yet.</p><button type="button" class="btn primary" data-action="new-event" data-date="${day}">${ICON.plus}Add a stop</button></div>`}
-    </section>
-    <button type="button" class="fab" data-action="new-event" data-date="${day}" aria-label="Add a stop">${ICON.plus}</button>`;
-
-  const strip = $('.day-strip');
-  const active = $('.day-chip.active');
-  if (strip && active) strip.scrollLeft = active.offsetLeft - strip.clientWidth / 2 + active.offsetWidth / 2;
+      </div>
+    </header>
+    ${jumpToday}
+    ${events.length
+      ? `<ol class="timeline">${items.join('')}</ol>`
+      : `<div class="empty"><p>Nothing planned for this day yet.</p><button type="button" class="btn primary" data-action="new-event" data-date="${day}">${ICON.plus}Add a stop</button></div>`}
+  </section>`;
 }
 
 const nowLine = (now) => `<li class="now-line" aria-label="Current time"><span>Now · ${fmtTime(now)}</span></li>`;
@@ -289,7 +383,7 @@ function eventItem(trip, e, past) {
       </div>
       ${loc ? `<p class="ev-loc">${esc(loc.name || loc.address)}${showLocal ? ` <span lang="ko">${esc(loc.localName)}</span>` : ''}${hasCoords(loc) ? '' : ' <span class="tag">not on map</span>'}</p>` : ''}
       ${e.notes ? `<p class="ev-notes">${esc(e.notes)}</p>` : ''}
-      ${loc || e.cost ? `<div class="ev-foot">${mapLinks(loc)}${e.cost ? `<span class="ev-cost">${fmtMoney(e.cost, trip.currency)}</span>` : ''}</div>` : ''}
+      ${loc || e.cost ? `<div class="ev-foot">${mapLinks(loc)}${e.cost ? `<span class="ev-cost">${fmtMoney(e.cost, e.costCurrency)}${approx(trip, e.cost, e.costCurrency) ? `<small>${approx(trip, e.cost, e.costCurrency)}</small>` : ''}</span>` : ''}</div>` : ''}
     </article>
   </li>`;
 }
@@ -342,34 +436,45 @@ function renderMapView(trip, q) {
   }
 
   view.innerHTML = `
-    <nav class="filter-strip" aria-label="Filter by day">${filters}</nav>
+    ${scroller('filter-strip', 'Filter by day', filters)}
     <div id="map" class="map" role="region" aria-label="Map of itinerary stops"></div>
     ${!points.length ? `<p class="map-empty">No stops with a map location ${day ? 'on this day' : 'yet'}. Add a location to a stop by searching for a place when you edit it.</p>` : ''}
     ${unlocated ? `<p class="muted small map-note">${plural(unlocated, 'stop')} ${unlocated === 1 ? 'has' : 'have'} no map location. Edit ${unlocated === 1 ? 'it' : 'them'} and search for the place to pin ${unlocated === 1 ? 'it' : 'them'}.</p>` : ''}
     <section class="stop-list">${groups.join('')}</section>`;
 
+  setupScrollers();
+  centerActive('.filter-strip', '.filter-chip.active', false);
   mountMap($('#map'), { points, routes });
 }
 
 // ---------------------------------------------------------------- budget
 
 function renderBudget(trip) {
-  const cur = trip.currency;
-  const fmt = (n) => fmtMoney(n, cur);
-  const conv = (n) =>
-    trip.homeCurrency && trip.rate > 0 && trip.homeCurrency !== cur
-      ? `<span class="conv">≈ ${fmtMoney(n * trip.rate, trip.homeCurrency)}</span>`
-      : '';
+  const bc = budgetCur(trip);
+  const fmt = (n) => fmtMoney(n, bc);
+  const conv = (n) => {
+    const a = approx(trip, n, bc);
+    return a ? `<span class="conv">${a}</span>` : '';
+  };
+  const inBudget = (x) => toBudget(trip, x.amount, x.currency);
 
-  const spent = sum(trip.expenses, (x) => x.amount);
-  const planned = sum(trip.events, (e) => e.cost);
-  const cash = sum(trip.expenses.filter((x) => x.method === 'cash'), (x) => x.amount);
+  const spent = sum(trip.expenses, inBudget);
+  const planned = sum(trip.events, (e) => toBudget(trip, e.cost, e.costCurrency));
+  const cash = sum(trip.expenses.filter((x) => x.method === 'cash'), inBudget);
   const budget = trip.budget;
   const remaining = budget - spent;
   const over = budget > 0 && spent > budget;
   const today = todayISO();
   const daysLeft = today < trip.startDate ? tripLength(trip) : today > trip.endDate ? 0 : daysBetween(today, trip.endDate) + 1;
   const pct = budget > 0 ? Math.min(100, (spent / budget) * 100) : 0;
+
+  const rateLine = hasFx(trip)
+    ? `<div class="rate-line">
+        <span>1 ${esc(trip.homeCurrency)} = <strong>${fmtMoney(trip.fx, trip.currency)}</strong>${trip.fxDate ? ` <span class="muted">· ${trip.fxDate === today ? 'today' : `set ${fmtDay(trip.fxDate, { month: 'short', day: 'numeric' })}`}</span>` : ''}</span>
+        <button type="button" class="btn small ghost" data-action="refresh-rate">${ICON.refresh}Update rate</button>
+      </div>`
+    : `<div class="rate-line"><span class="muted">Spending in another currency? Add your home currency to track the budget in it.</span>
+        <button type="button" class="btn small ghost" data-action="edit-trip">Set up</button></div>`;
 
   const summary = `<section class="card budget-summary">
     <div class="bs-row">
@@ -382,6 +487,7 @@ function renderBudget(trip) {
         <span class="${over ? 'neg' : 'pos'}">${over ? `${fmt(-remaining)} over budget` : `${fmt(remaining)} left`}</span></div>
         ${daysLeft && remaining > 0 ? `<p class="tip">You can spend about <strong>${fmt(remaining / daysLeft)}</strong> a day for the ${plural(daysLeft, 'day')} left. ${conv(remaining / daysLeft)}</p>` : ''}`
       : `<button type="button" class="btn small" data-action="edit-trip">Set a budget</button>`}
+    ${rateLine}
   </section>`;
 
   const tiles = `<section class="tiles">
@@ -391,7 +497,7 @@ function renderBudget(trip) {
 
   // Spending by category.
   const byCat = Object.entries(CATEGORIES)
-    .map(([k, c]) => ({ ...c, key: k, total: sum(trip.expenses.filter((x) => catOf(x.category) === c), (x) => x.amount) }))
+    .map(([k, c]) => ({ ...c, key: k, total: sum(trip.expenses.filter((x) => catOf(x.category) === c), inBudget) }))
     .filter((c) => c.total > 0)
     .sort((a, b) => b.total - a.total);
   const catSection = byCat.length
@@ -403,29 +509,29 @@ function renderBudget(trip) {
   // Spending by day, with buckets for expenses dated before or after the trip.
   const range = dateRange(trip.startDate, trip.endDate);
   const buckets = [];
-  const before = sum(trip.expenses.filter((x) => x.date < trip.startDate), (x) => x.amount);
-  if (before) buckets.push({ label: 'Before', title: 'Before the trip', total: before, color: 'var(--muted)' });
+  const before = sum(trip.expenses.filter((x) => x.date < trip.startDate), inBudget);
+  if (before) buckets.push({ label: 'Pre', title: 'Before the trip', total: before, color: 'var(--muted)' });
   for (const d of range) {
     buckets.push({
       label: `D${dayIndex(trip, d) + 1}`,
       title: fmtDay(d),
-      total: sum(trip.expenses.filter((x) => x.date === d), (x) => x.amount),
+      total: sum(trip.expenses.filter((x) => x.date === d), inBudget),
       color: dayColor(dayIndex(trip, d)),
       today: d === today,
     });
   }
-  const after = sum(trip.expenses.filter((x) => x.date > trip.endDate), (x) => x.amount);
-  if (after) buckets.push({ label: 'After', title: 'After the trip', total: after, color: 'var(--muted)' });
+  const after = sum(trip.expenses.filter((x) => x.date > trip.endDate), inBudget);
+  if (after) buckets.push({ label: 'Post', title: 'After the trip', total: after, color: 'var(--muted)' });
   const maxDay = Math.max(...buckets.map((b) => b.total), 0);
   const daySection = spent
-    ? `<section class="card"><h2 class="card-title">By day</h2>
+    ? `<section class="card"><h2 class="card-title">By day <span class="muted small">(${bc})</span></h2>
         <div class="day-bars" role="list">${buckets.map((b) => `<div class="db${b.today ? ' today' : ''}" role="listitem" title="${esc(b.title)}: ${esc(fmt(b.total))}">
           <span class="db-val">${b.total ? compact(b.total) : ''}</span>
           <span class="db-bar" style="height:${maxDay ? Math.max(2, (b.total / maxDay) * 100) : 2}%;--c:${b.color}"></span>
           <span class="db-label">${b.label}</span></div>`).join('')}</div></section>`
     : '';
 
-  // Expense list, newest day first.
+  // Expense list, newest day first. Each shows what was paid, plus the budget-currency value.
   const byDate = new Map();
   for (const x of [...trip.expenses].sort((a, b) => b.date.localeCompare(a.date))) {
     if (!byDate.has(x.date)) byDate.set(x.date, []);
@@ -433,11 +539,14 @@ function renderBudget(trip) {
   }
   const list = trip.expenses.length
     ? [...byDate].map(([d, xs]) => `<div class="exp-group">
-        <h3>${inRange(trip, d) ? `${dayLabel(trip, d)} · ` : ''}${fmtDay(d)}<span>${fmt(sum(xs, (x) => x.amount))}</span></h3>
-        <ul class="exp-list">${xs.map((x) => `<li><button type="button" class="exp-row" data-action="edit-expense" data-id="${x.id}">
+        <h3>${inRange(trip, d) ? `${dayLabel(trip, d)} · ` : ''}${fmtDay(d)}<span>${fmt(sum(xs, inBudget))}</span></h3>
+        <ul class="exp-list">${xs.map((x) => {
+          const alt = approxBudget(trip, x.amount, x.currency);
+          return `<li><button type="button" class="exp-row" data-action="edit-expense" data-id="${x.id}">
           <span class="exp-icon" aria-hidden="true">${catOf(x.category).icon}</span>
           <span class="exp-main"><span>${esc(x.description)}</span><small>${catOf(x.category).label} · ${PAYMENT_METHODS[x.method] || 'Other'}</small></span>
-          <span class="exp-amt">${fmt(x.amount)}</span></button></li>`).join('')}</ul></div>`).join('')
+          <span class="exp-amt">${fmtMoney(x.amount, x.currency)}${alt ? `<small>${alt}</small>` : ''}</span></button></li>`;
+        }).join('')}</ul></div>`).join('')
     : `<div class="empty"><p>No expenses logged yet.</p></div>`;
 
   view.innerHTML = `<div class="stack">
@@ -577,9 +686,33 @@ function catPicker(selected) {
 
 const currencyList = `<datalist id="currencies">${CURRENCIES.map((c) => `<option value="${c}">`).join('')}</datalist>`;
 
+/** Amount input plus a currency switch (only when the trip has two currencies). */
+function moneyInput(trip, name, value, currency, required = false) {
+  const codes = tripCurrencies(trip);
+  const cur = codes.includes(currency) ? currency : codes[0];
+  const switcher = codes.length > 1
+    ? `<div class="seg cur-seg">${codes.map((c) => `<label class="seg-item"><input type="radio" name="${name}Currency" value="${c}"${c === cur ? ' checked' : ''}><span>${c}</span></label>`).join('')}</div>`
+    : `<input type="hidden" name="${name}Currency" value="${cur}"><span class="cur-fixed">${cur}</span>`;
+  return `<div class="money-row">
+    <input type="number" name="${name}" min="0" step="any" inputmode="decimal" value="${value || ''}" placeholder="0"${required ? ' required' : ''}>
+    ${switcher}
+  </div>`;
+}
+
+const lastHomeCurrency = () => {
+  const withHome = store.getTrips().filter((t) => t.homeCurrency);
+  return withHome.length ? withHome[withHome.length - 1].homeCurrency : 'USD';
+};
+
 function openTripSheet(trip) {
   const today = todayISO();
-  const t = trip || { name: '', destination: '', startDate: today, endDate: addDays(today, 2), currency: 'USD', budget: '', homeCurrency: '', rate: '' };
+  const home = lastHomeCurrency();
+  const t = trip || {
+    name: '', destination: '', startDate: today, endDate: addDays(today, 2),
+    currency: '', homeCurrency: home, fx: 0, fxDate: '', budgetCurrency: home, budget: '',
+  };
+  let fxDate = t.fxDate || '';
+
   openSheet(
     `${sheetHead(trip ? 'Edit trip' : 'New trip')}
     <div class="sheet-body">
@@ -590,51 +723,119 @@ function openTripSheet(trip) {
         <label class="field"><span>End</span><input type="date" name="endDate" required value="${t.endDate}"></label>
       </div>
       ${trip ? `<label class="check-field"><input type="checkbox" name="shiftStops" checked><span>Move stops with the trip if the start date changes</span></label>` : ''}
-      <div class="row2">
-        <label class="field"><span>Currency</span><input name="currency" list="currencies" required maxlength="3" value="${esc(t.currency)}" autocapitalize="characters" placeholder="KRW"></label>
-        <label class="field"><span>Total budget</span><input type="number" name="budget" min="0" step="any" inputmode="decimal" value="${t.budget || ''}" placeholder="Optional"></label>
-      </div>
-      <details class="more-fields"${t.homeCurrency ? ' open' : ''}>
-        <summary>Show amounts in my home currency</summary>
+
+      <fieldset class="group">
+        <legend>Money</legend>
         <div class="row2">
-          <label class="field"><span>Home currency</span><input name="homeCurrency" list="currencies" maxlength="3" value="${esc(t.homeCurrency)}" autocapitalize="characters" placeholder="USD"></label>
-          <label class="field"><span id="rate-label">Rate</span><input type="number" name="rate" min="0" step="any" inputmode="decimal" value="${t.rate || ''}" placeholder="e.g. 0.00072"></label>
+          <label class="field"><span>Local currency</span><input name="currency" list="currencies" required maxlength="3" value="${esc(t.currency)}" autocapitalize="characters" placeholder="KRW"><small class="hint">What you pay in on the trip</small></label>
+          <label class="field"><span>Home currency</span><input name="homeCurrency" list="currencies" maxlength="3" value="${esc(t.homeCurrency)}" autocapitalize="characters" placeholder="USD"><small class="hint">Optional</small></label>
         </div>
-      </details>
+        <div class="field" id="fx-field">
+          <span>Exchange rate</span>
+          <div class="fx-row">
+            <span id="fx-pre">1 USD =</span>
+            <input type="number" name="fx" min="0" step="any" inputmode="decimal" value="${t.fx || ''}" placeholder="e.g. 1390" aria-label="Exchange rate">
+            <span id="fx-post">KRW</span>
+          </div>
+          <div class="fx-actions"><button type="button" class="btn small" data-sheet="fetch-rate">${ICON.refresh}Get today's rate</button><small class="hint" id="fx-hint"></small></div>
+        </div>
+        <div class="field" id="bc-field"><span>Track budget in</span><div class="seg" id="bc-seg"></div></div>
+        <label class="field"><span id="budget-label">Total budget</span><input type="number" name="budget" min="0" step="any" inputmode="decimal" value="${t.budget || ''}" placeholder="Optional"></label>
+      </fieldset>
       ${currencyList}
       <p class="form-error" role="alert" hidden></p>
     </div>
     <footer class="sheet-foot"><span class="spacer"></span><button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" class="btn primary">${trip ? 'Save' : 'Create trip'}</button></footer>`,
     {
       onOpen(form) {
-        const updateRate = () => {
-          const a = form.currency.value.trim().toUpperCase() || '…';
-          const b = form.homeCurrency.value.trim().toUpperCase() || '…';
-          $('#rate-label', form).textContent = `1 ${a} = ? ${b}`;
+        let budgetIn = t.budgetCurrency || t.currency;
+        let hadHome = !!(t.homeCurrency && t.homeCurrency !== t.currency);
+        const codes = () => {
+          const local = form.currency.value.trim().toUpperCase();
+          const homeC = form.homeCurrency.value.trim().toUpperCase();
+          return { local, homeC: homeC && homeC !== local ? homeC : '' };
         };
-        updateRate();
-        form.currency.addEventListener('input', updateRate);
-        form.homeCurrency.addEventListener('input', updateRate);
+        const sync = () => {
+          const { local, homeC } = codes();
+          $('#fx-field', form).hidden = !homeC;
+          $('#fx-pre', form).textContent = `1 ${homeC || '…'} =`;
+          $('#fx-post', form).textContent = local || '…';
+          $('#fx-hint', form).textContent = fxDate ? `Rate from ${fxDate === todayISO() ? 'today' : fmtDay(fxDate)}` : '';
+          const options = [local, homeC].filter(Boolean);
+          // Adding a home currency switches budget tracking to it; that's almost always the point.
+          if (homeC && !hadHome) budgetIn = homeC;
+          hadHome = !!homeC;
+          if (!options.includes(budgetIn)) budgetIn = homeC || local;
+          $('#bc-field', form).hidden = options.length < 2;
+          $('#bc-seg', form).innerHTML = options
+            .map((c) => `<label class="seg-item"><input type="radio" name="budgetCurrency" value="${c}"${c === budgetIn ? ' checked' : ''}><span>${c}${c === homeC ? ' (home)' : ' (local)'}</span></label>`)
+            .join('');
+          $('#budget-label', form).textContent = `Total budget${budgetIn ? ` (${budgetIn})` : ''}`;
+        };
+        sync();
+        form.currency.addEventListener('input', sync);
+        form.homeCurrency.addEventListener('input', sync);
+        form.fx.addEventListener('input', () => {
+          fxDate = todayISO();
+          $('#fx-hint', form).textContent = '';
+        });
+        // Switching the budget currency converts the amount already typed in.
+        $('#bc-seg', form).addEventListener('change', (e) => {
+          const next = e.target.value;
+          const { local, homeC } = codes();
+          const rate = Number(form.fx.value);
+          const amount = Number(form.budget.value);
+          if (amount > 0 && rate > 0 && next !== budgetIn) {
+            const v = next === homeC ? amount / rate : amount * rate;
+            form.budget.value = next === local && local === 'KRW' ? Math.round(v / 1000) * 1000 : Math.round(v);
+          }
+          budgetIn = next;
+          $('#budget-label', form).textContent = `Total budget (${budgetIn})`;
+        });
         form.startDate.addEventListener('change', () => {
           if (form.endDate.value < form.startDate.value) form.endDate.value = form.startDate.value;
         });
       },
+      async onAction(action, el, form) {
+        if (action !== 'fetch-rate') return;
+        const local = form.currency.value.trim().toUpperCase();
+        const homeC = form.homeCurrency.value.trim().toUpperCase();
+        if (!validCurrency(local) || !validCurrency(homeC)) return formError(form, 'Enter both currency codes first, like KRW and USD.');
+        formError(form, '');
+        el.disabled = true;
+        el.classList.add('busy');
+        try {
+          form.fx.value = roundRate(await fetchRate(homeC, local));
+          fxDate = todayISO();
+          $('#fx-hint', form).textContent = 'Rate from today';
+        } catch {
+          formError(form, "Couldn't get a live rate (are you offline?). You can type the rate in yourself.");
+        } finally {
+          el.disabled = false;
+          el.classList.remove('busy');
+        }
+      },
       onSubmit(data, form) {
         const currency = data.currency.trim().toUpperCase();
-        const homeCurrency = (data.homeCurrency || '').trim().toUpperCase();
+        let homeCurrency = (data.homeCurrency || '').trim().toUpperCase();
+        if (homeCurrency === currency) homeCurrency = '';
+        const fx = Number(data.fx) || 0;
         if (data.endDate < data.startDate) return formError(form, 'The end date must be on or after the start date.'), false;
         if (daysBetween(data.startDate, data.endDate) > 365) return formError(form, 'Trips can be at most a year long.'), false;
         if (!validCurrency(currency)) return formError(form, `“${currency}” is not a currency code. Use a 3-letter code like KRW or USD.`), false;
         if (homeCurrency && !validCurrency(homeCurrency)) return formError(form, `“${homeCurrency}” is not a currency code.`), false;
+        if (homeCurrency && !(fx > 0)) return formError(form, `Enter how many ${currency} one ${homeCurrency} buys, or tap “Get today's rate”.`), false;
         const patch = {
           name: data.name.trim(),
           destination: data.destination.trim(),
           startDate: data.startDate,
           endDate: data.endDate,
           currency,
-          budget: data.budget,
           homeCurrency,
-          rate: homeCurrency ? data.rate : 0,
+          fx: homeCurrency ? fx : 0,
+          fxDate: homeCurrency ? fxDate || todayISO() : '',
+          budgetCurrency: data.budgetCurrency || currency,
+          budget: data.budget,
         };
         if (trip) {
           if (data.shiftStops && trip.startDate !== data.startDate) {
@@ -682,7 +883,7 @@ function openEventSheet(trip, ev, defaults = {}) {
         </div>
         <ul id="loc-results" class="loc-results" aria-live="polite"></ul>
       </div>
-      <label class="field"><span>Estimated cost (${esc(trip.currency)})</span><input type="number" name="cost" min="0" step="any" inputmode="decimal" value="${e.cost || ''}" placeholder="0"></label>
+      <div class="field"><span>Estimated cost</span>${moneyInput(trip, 'cost', e.cost, e.costCurrency || trip.currency)}</div>
       <label class="field"><span>Notes</span><textarea name="notes" rows="3" placeholder="Booking numbers, opening hours, tips…">${esc(e.notes)}</textarea></label>
       <p class="form-error" role="alert" hidden></p>
     </div>
@@ -727,6 +928,7 @@ function openEventSheet(trip, ev, defaults = {}) {
           store.upsert(trip.id, 'expenses', {
             description: form.title.value.trim() || ev.title,
             amount,
+            currency: form.costCurrency.value,
             category: form.category.value || ev.category,
             date: form.date.value,
             method: 'card',
@@ -747,6 +949,7 @@ function openEventSheet(trip, ev, defaults = {}) {
           category: data.category || 'other',
           location,
           cost: data.cost,
+          costCurrency: data.costCurrency,
           notes: data.notes.trim(),
         });
         if (ev && data.date !== ev.date) go(`#/trip/${trip.id}?day=${data.date}`);
@@ -798,19 +1001,20 @@ function openEventSheet(trip, ev, defaults = {}) {
   }
 }
 
+let lastExpenseCurrency = null;
+
 function openExpenseSheet(trip, x) {
   const today = todayISO();
   const e = x || {
     description: '', amount: '', category: 'food',
     date: inRange(trip, today) ? today : today < trip.startDate ? today : trip.endDate, method: 'card',
+    currency: lastExpenseCurrency && tripCurrencies(trip).includes(lastExpenseCurrency) ? lastExpenseCurrency : trip.currency,
   };
   openSheet(
     `${sheetHead(x ? 'Edit expense' : 'Add an expense')}
     <div class="sheet-body">
-      <div class="row2">
-        <label class="field"><span>Amount (${esc(trip.currency)})</span><input type="number" name="amount" required min="0" step="any" inputmode="decimal" value="${e.amount || ''}" placeholder="0"></label>
-        <label class="field"><span>Date</span><input type="date" name="date" required value="${e.date}"></label>
-      </div>
+      <div class="field"><span>Amount</span>${moneyInput(trip, 'amount', e.amount, e.currency, true)}</div>
+      <label class="field"><span>Date</span><input type="date" name="date" required value="${e.date}"></label>
       <label class="field"><span>What for</span><input name="description" required maxlength="100" value="${esc(e.description)}" placeholder="e.g. Bibimbap lunch"></label>
       <div class="field"><span>Category</span>${catPicker(e.category)}</div>
       <div class="field"><span>Paid with</span><div class="seg">${Object.entries(PAYMENT_METHODS)
@@ -837,10 +1041,12 @@ function openExpenseSheet(trip, x) {
           ...(x ? { id: x.id } : {}),
           description: data.description.trim(),
           amount: data.amount,
+          currency: data.amountCurrency,
           category: data.category || 'other',
           date: data.date,
           method: data.method || 'card',
         });
+        lastExpenseCurrency = data.amountCurrency;
         render(true);
         toast(x ? 'Expense updated' : 'Expense added');
       },
@@ -862,6 +1068,12 @@ function openTextSheet(title, text) {
 
 document.addEventListener('click', async (e) => {
   if (sheet.contains(e.target)) return;
+  const chip = e.target.closest('.day-chip');
+  if (chip && currentTab() === 'itinerary' && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+    e.preventDefault();
+    switchDay(chip.dataset.day);
+    return;
+  }
   const el = e.target.closest('a[href], [data-action]');
   if (!el || !el.dataset.action) return;
   const action = el.dataset.action;
@@ -897,6 +1109,17 @@ document.addEventListener('click', async (e) => {
       }
       break;
     }
+    case 'go-day':
+      if (el.dataset.day) switchDay(el.dataset.day);
+      break;
+    case 'scroll-strip': {
+      const s = $('.scroller', el.parentElement);
+      s.scrollBy({ left: Number(el.dataset.dir) * s.clientWidth * 0.75, behavior: 'smooth' });
+      break;
+    }
+    case 'refresh-rate':
+      await refreshRate(trip, el);
+      break;
     case 'focus-pin':
       window.scrollTo({ top: 0, behavior: 'smooth' });
       focusMarker(id);
@@ -1008,6 +1231,58 @@ function toast(msg) {
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+}
+
+// Swipe left/right on the itinerary to change day.
+let touch = null;
+view.addEventListener('touchstart', (e) => {
+  if (currentTab() !== 'itinerary' || e.touches.length !== 1 || e.target.closest('.scroll-wrap')) {
+    touch = null;
+    return;
+  }
+  const t = e.touches[0];
+  touch = { x: t.clientX, y: t.clientY, at: Date.now() };
+}, { passive: true });
+view.addEventListener('touchend', (e) => {
+  if (!touch) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - touch.x;
+  const dy = t.clientY - touch.y;
+  const quick = Date.now() - touch.at < 700;
+  touch = null;
+  if (quick && Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.8) stepDay(dx < 0 ? 1 : -1);
+}, { passive: true });
+
+// ← / → change day on a keyboard.
+document.addEventListener('keydown', (e) => {
+  if (currentTab() !== 'itinerary' || sheet.open || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.target.closest('input, textarea, select, [contenteditable]')) return;
+  if (e.key === 'ArrowLeft') stepDay(-1);
+  else if (e.key === 'ArrowRight') stepDay(1);
+});
+
+window.addEventListener('resize', () => {
+  for (const s of view.querySelectorAll('.scroller')) s.dispatchEvent(new Event('scroll'));
+});
+
+async function refreshRate(trip, btn) {
+  if (!trip.homeCurrency) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('busy');
+  }
+  try {
+    const fx = roundRate(await fetchRate(trip.homeCurrency, trip.currency));
+    store.updateTrip(trip.id, { fx, fxDate: todayISO() });
+    render(true);
+    toast(`Rate updated: 1 ${trip.homeCurrency} = ${fx.toLocaleString()} ${trip.currency}`);
+  } catch {
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove('busy');
+    }
+    toast("Couldn't get a live rate. Are you offline?");
+  }
 }
 
 // ---------------------------------------------------------------- boot

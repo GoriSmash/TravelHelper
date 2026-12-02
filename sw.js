@@ -1,7 +1,7 @@
 // Offline support: the app shell is cached so the itinerary opens without a
 // connection. Map tiles and place search always go to the network.
 
-const CACHE = 'travelhelper-v1';
+const CACHE = 'travelhelper-v2';
 const SHELL = [
   './',
   'index.html',
@@ -13,6 +13,7 @@ const SHELL = [
   'js/geo.js',
   'js/map.js',
   'js/constants.js',
+  'js/money.js',
   'vendor/leaflet/leaflet.js',
   'vendor/leaflet/leaflet.css',
   'vendor/leaflet/images/marker-icon.png',
