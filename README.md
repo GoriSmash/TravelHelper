@@ -12,6 +12,10 @@ It is a static web app: no server, no account, no build step. Your trips are sav
 - Travel distance between stops, with a one-tap **Directions** link.
 - A red **Now** line on today's timeline. Past stops fade, and you can tick stops off as done.
 
+**Calendar**
+- The whole trip on one screen: one row per day, from early morning to night, with each stop as a block coloured by type (blue transport, amber food, green sightseeing…). No sideways scrolling, even on a phone.
+- Tap a day to list its stops underneath; tap a stop to edit it, or **Open day** for the full timeline. A red line marks the current time while you're travelling, and on a wider screen the blocks show their titles.
+
 **Map**
 - An OpenStreetMap map with numbered, colour-coded pins for each day and a dashed route connecting them.
 - Filter by day, tap a stop in the list to fly to its pin, or tap ◎ to see where you are.

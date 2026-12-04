@@ -1,12 +1,12 @@
 // Categories are shared by itinerary stops and expenses.
 export const CATEGORIES = {
-  sight: { label: 'Sightseeing', icon: '🏛️' },
-  food: { label: 'Food & drink', icon: '🍜' },
-  transport: { label: 'Transport', icon: '🚆' },
-  lodging: { label: 'Lodging', icon: '🏨' },
-  activity: { label: 'Activity', icon: '🎟️' },
-  shopping: { label: 'Shopping', icon: '🛍️' },
-  other: { label: 'Other', icon: '📌' },
+  sight: { label: 'Sightseeing', icon: '🏛️', color: '#10b981' },
+  food: { label: 'Food & drink', icon: '🍜', color: '#f59e0b' },
+  transport: { label: 'Transport', icon: '🚆', color: '#3b82f6' },
+  lodging: { label: 'Lodging', icon: '🏨', color: '#8b5cf6' },
+  activity: { label: 'Activity', icon: '🎟️', color: '#ef4444' },
+  shopping: { label: 'Shopping', icon: '🛍️', color: '#ec4899' },
+  other: { label: 'Other', icon: '📌', color: '#94a3b8' },
 };
 
 export const catOf = (key) => CATEGORIES[key] || CATEGORIES.other;

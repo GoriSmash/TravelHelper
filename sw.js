@@ -3,7 +3,7 @@
 // new deploy shows up on the next load); the cache is only a fallback.
 // Map tiles and place search always go to the network.
 
-const CACHE = 'travelhelper-v5';
+const CACHE = 'travelhelper-v6';
 const SHELL = [
   './',
   'index.html',

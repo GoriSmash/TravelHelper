@@ -29,6 +29,7 @@ const ICON = {
   map: svg('<path d="M9 4 3 6.5V20l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4z"/><path d="M9 4v13.5M15 6.5V20"/>'),
   mapSm: svg('<path d="M9 4 3 6.5V20l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4z"/><path d="M9 4v13.5M15 6.5V20"/>', 16),
   wallet: svg('<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H19v2.5"/><rect x="3" y="7.5" width="18" height="12.5" rx="2.5"/><path d="M16.5 13.75h.01"/>'),
+  timeline: svg('<path d="M6 3v18"/><circle cx="6" cy="7" r="2" fill="currentColor"/><circle cx="6" cy="17" r="2" fill="currentColor"/><path d="M11 7h9M11 17h6"/>'),
   kit: svg('<path d="M10 6h10M10 12h10M10 18h10"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5 2.5-2.5M3.5 18l1.5 1.5 2.5-2.5"/>'),
   back: svg('<path d="M15 18l-6-6 6-6"/>'),
   chevL: svg('<path d="M15 18l-6-6 6-6"/>', 20),
@@ -73,7 +74,7 @@ function render(keepScroll = false) {
     }
     const tab = currentTab();
     renderTripChrome(trip, tab);
-    const views = { itinerary: renderItinerary, map: renderMapView, budget: renderBudget, more: renderKit };
+    const views = { itinerary: renderItinerary, calendar: renderCalendar, map: renderMapView, budget: renderBudget, more: renderKit };
     (views[tab] || renderItinerary)(trip, route.q);
     document.title = `${trip.name} · Travel Helper`;
   } else {
@@ -186,7 +187,8 @@ function renderTripChrome(trip, tab) {
     <button type="button" class="icon-btn" data-action="edit-trip" aria-label="Edit trip details">${ICON.edit}</button>
   </div>`;
   const tabs = [
-    ['itinerary', 'Itinerary', ICON.calendar, ''],
+    ['itinerary', 'Itinerary', ICON.timeline, ''],
+    ['calendar', 'Calendar', ICON.calendar, '/calendar'],
     ['map', 'Map', ICON.map, '/map'],
     ['budget', 'Budget', ICON.wallet, '/budget'],
     ['more', 'Trip kit', ICON.kit, '/more'],
@@ -396,6 +398,147 @@ function eventItem(trip, e, past) {
       ${loc || e.cost ? `<div class="ev-foot">${mapLinks(loc)}${e.cost ? `<span class="ev-cost">${fmtMoney(e.cost, e.costCurrency)}${approx(trip, e.cost, e.costCurrency) ? `<small>${approx(trip, e.cost, e.costCurrency)}</small>` : ''}</span>` : ''}</div>` : ''}
     </article>
   </li>`;
+}
+
+// ---------------------------------------------------------------- calendar
+
+const toMin = (t) => {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + m;
+};
+const hourLabel = (h) => (h % 24 === 0 ? '12a' : h < 12 ? `${h}a` : h === 12 ? '12p' : `${h - 12}p`);
+
+/** Timed stops of a day as minute spans, with a lane for overlapping ones. */
+function daySpans(events) {
+  const timed = sortEvents(events).filter((e) => e.startTime);
+  const spans = timed.map((e, i) => {
+    const start = toMin(e.startTime);
+    let end;
+    if (e.endTime) end = e.endTime > e.startTime ? toMin(e.endTime) : 1440; // runs past midnight
+    else {
+      const next = timed[i + 1];
+      const gap = next ? toMin(next.startTime) - start : 0;
+      end = start + (gap > 0 && gap <= 120 ? gap : 60);
+    }
+    return { e, start, end: Math.min(Math.max(end, start + 15), 1440) };
+  });
+  const lanes = [];
+  for (const sp of spans) {
+    let k = lanes.findIndex((endAt) => endAt <= sp.start);
+    if (k === -1) k = lanes.length < 3 ? lanes.length : lanes.indexOf(Math.min(...lanes));
+    lanes[k] = sp.end;
+    sp.lane = k;
+  }
+  return { spans, lanes: Math.max(lanes.length, 1) };
+}
+
+let calDay = null;
+
+function renderCalendar(trip, q) {
+  const days = tripDays(trip);
+  const day = pickDay(trip, days, q);
+  calDay = day;
+  const today = todayISO();
+  const now = nowHHMM();
+  const byDay = new Map(days.map((d) => [d, trip.events.filter((e) => e.date === d)]));
+  const plans = new Map(days.map((d) => [d, daySpans(byDay.get(d))]));
+
+  // Hour range: from the earliest start to the latest end across the trip.
+  const all = [...plans.values()].flatMap((p) => p.spans);
+  let lo = all.length ? Math.floor(Math.min(...all.map((x) => x.start)) / 60) : 8;
+  let hi = all.length ? Math.ceil(Math.max(...all.map((x) => x.end)) / 60) : 22;
+  if (hi - lo < 6) hi = Math.min(24, lo + 6);
+  if (hi - lo < 6) lo = hi - 6;
+  const pct = (min) => ((min - lo * 60) / ((hi - lo) * 60)) * 100;
+  const step = hi - lo > 15 ? 3 : 2;
+  const ticks = [];
+  for (let h = Math.ceil(lo / step) * step; h <= hi; h += step) ticks.push(h);
+
+  const used = Object.keys(CATEGORIES).filter((k) => trip.events.some((e) => e.category === k));
+  const legend = used.map((k) => `<span class="cal-key" style="--k:${CATEGORIES[k].color}">${CATEGORIES[k].label}</span>`).join('');
+
+  let month = '';
+  const rows = days.map((d) => {
+    const { spans, lanes } = plans.get(d);
+    const anytime = byDay.get(d).filter((e) => !e.startTime).length;
+    const m = fmtDay(d, { month: 'short' });
+    const monthRow = m !== month ? `<div class="cal-month">${esc(m)}</div>` : '';
+    month = m;
+    const blocks = spans.map(({ e, start, end, lane }) => {
+      const c = catOf(e.category);
+      const tip = `${fmtTime(e.startTime)}${e.endTime ? `–${fmtTime(e.endTime)}` : ''} · ${e.title}`;
+      return `<span class="cal-ev${e.done ? ' done' : ''}" title="${esc(tip)}" style="left:${pct(start).toFixed(2)}%;width:${(pct(end) - pct(start)).toFixed(2)}%;top:${(lane / lanes) * 100}%;height:${100 / lanes}%;--k:${c.color}"><span>${esc(e.title)}</span></span>`;
+    }).join('');
+    const nowMark = d === today && toMin(now) >= lo * 60 && toMin(now) <= hi * 60
+      ? `<span class="cal-now" style="left:${pct(toMin(now)).toFixed(2)}%" aria-label="Now"></span>` : '';
+    const n = byDay.get(d).length;
+    const cls = [d === day && 'sel', d === today && 'today', d < today && 'past'].filter(Boolean).join(' ');
+    return `${monthRow}<button type="button" class="cal-row ${cls}" data-action="cal-day" data-day="${d}" aria-pressed="${d === day}" style="--c:${dayColor(dayIndex(trip, d))}" aria-label="${esc(`${dayLabel(trip, d)}, ${fmtDay(d, { weekday: 'long', month: 'long', day: 'numeric' })}, ${plural(n, 'stop')}`)}">
+      <span class="cal-label"><span class="cal-wd">${fmtDay(d, { weekday: 'short' })}</span><span class="cal-dn">${fmtDay(d, { day: 'numeric' })}</span></span>
+      <span class="cal-track">${blocks}${nowMark}</span>
+      <span class="cal-any">${anytime ? `+${anytime}` : ''}</span>
+    </button>`;
+  }).join('');
+
+  const total = trip.events.length;
+  view.innerHTML = `
+    <section class="cal">
+      <header class="cal-head">
+        <h1>Trip at a glance</h1>
+        <p class="muted small">${plural(days.length, 'day')} · ${plural(total, 'stop')}${trip.events.some((e) => !e.startTime) ? ' · +N = anytime stops' : ''}</p>
+        ${legend ? `<div class="cal-legend">${legend}</div>` : ''}
+      </header>
+      <div class="cal-grid card">
+        <div class="cal-axis" aria-hidden="true"><span></span><span class="cal-ticks">${ticks.map((h) => `<span style="left:${pct(h * 60).toFixed(2)}%">${hourLabel(h)}</span>`).join('')}</span><span></span></div>
+        <div class="cal-body">
+          <div class="cal-lines" aria-hidden="true">${ticks.map((h) => `<i style="left:${pct(h * 60).toFixed(2)}%"></i>`).join('')}</div>
+          ${rows}
+        </div>
+      </div>
+      <div id="cal-agenda">${calAgenda(trip, day)}</div>
+    </section>
+    <button type="button" class="fab" data-action="new-event" data-date="${day}" aria-label="Add a stop">${ICON.plus}</button>`;
+}
+
+function calAgenda(trip, day) {
+  const events = sortEvents(trip.events.filter((e) => e.date === day));
+  const items = events.map((e) => {
+    const c = catOf(e.category);
+    return `<li><button type="button" class="cal-item${e.done ? ' done' : ''}" data-action="edit-event" data-id="${e.id}" style="--k:${c.color}">
+      <span class="cal-time">${e.startTime ? fmtTime(e.startTime) : 'Anytime'}</span>
+      <i aria-hidden="true"></i>
+      <span class="cal-title">${esc(e.title)}</span>
+    </button></li>`;
+  }).join('');
+  return `<article class="card cal-day" style="--c:${dayColor(dayIndex(trip, day))}">
+    <div class="card-head">
+      <div><h2 class="card-title">${dayLabel(trip, day)}${day === todayISO() ? ' <span class="pill now">Today</span>' : ''}</h2>
+      <p class="muted small">${fmtDay(day, { weekday: 'long', month: 'long', day: 'numeric' })}</p></div>
+      <a class="btn small" href="#/trip/${trip.id}?day=${day}">Open day ›</a>
+    </div>
+    ${events.length ? `<ul class="cal-list">${items}</ul>` : `<p class="muted small">Nothing planned yet. Tap + to add a stop.</p>`}
+  </article>`;
+}
+
+/** Select a day on the calendar in place. */
+function selectCalDay(day) {
+  const trip = currentTrip();
+  if (!trip || !day) return;
+  calDay = day;
+  history.replaceState(null, '', `#/trip/${trip.id}/calendar?day=${day}`);
+  route = parseRoute();
+  for (const r of view.querySelectorAll('.cal-row')) {
+    const on = r.dataset.day === day;
+    r.classList.toggle('sel', on);
+    r.setAttribute('aria-pressed', on);
+  }
+  const box = $('#cal-agenda');
+  box.innerHTML = calAgenda(trip, day);
+  const fab = $('.fab');
+  if (fab) fab.dataset.date = day;
+  const r = box.getBoundingClientRect();
+  const bottom = window.innerHeight - (tabbar.offsetHeight || 0);
+  if (r.top > bottom - 120) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 // ---------------------------------------------------------------- map
@@ -966,8 +1109,10 @@ function openEventSheet(trip, ev, defaults = {}) {
           costCurrency: data.costCurrency,
           notes: data.notes.trim(),
         });
-        if (ev && data.date !== ev.date) go(`#/trip/${trip.id}?day=${data.date}`);
-        else if (currentTab() === 'itinerary' && route.q.get('day') !== data.date && !ev) go(`#/trip/${trip.id}?day=${data.date}`);
+        // Stay on the calendar when editing from it; otherwise follow the stop to its day.
+        const dayPath = `#/trip/${trip.id}${currentTab() === 'calendar' ? '/calendar' : ''}?day=${data.date}`;
+        if (ev && data.date !== ev.date) go(dayPath);
+        else if (['itinerary', 'calendar'].includes(currentTab()) && route.q.get('day') !== data.date && !ev) go(dayPath);
         else render(true);
         toast(ev ? 'Stop updated' : 'Stop added');
       },
@@ -1123,6 +1268,9 @@ document.addEventListener('click', async (e) => {
       }
       break;
     }
+    case 'cal-day':
+      selectCalDay(el.dataset.day);
+      break;
     case 'go-day':
       if (el.dataset.day) switchDay(el.dataset.day);
       break;
